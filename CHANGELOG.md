@@ -1,5 +1,12 @@
 # 變更紀錄
 
+## 🏆 [V2.3.1] - 2026-11-29
+
+### 重點更新
+- **資通安全與防呆加固**：臺北 E 大雲端回報改固定傳 `"匿名"` 杜絕帳號／身分證外洩並移除停用憑證驗證旗標；修復設定頁清空 Gemini API Key 並同步清理 `.bak`；自動更新補齊 GitHub 官方網域白名單、隨機暫存檔名、安裝前 SHA-256 二次核對、解壓實際位元組上限與 `SHA256SUMS.txt` 精確檔案集驗證；日誌 URL 剝除查詢參數防 Token 外洩，JS 改用 `arguments[0]` 安全傳參。
+- **雙開穩定性與 UI/UX 優化**：測驗互斥鎖移至背景執行緒根除雙開主執行緒死鎖；雙平臺共寫 `questions.db` 統一走鎖與交易保護、AI 預設供應商對齊 `Gemini`；背景執行緒結束無條件解鎖按鈕，按停止／退出改背景收尾防假死；測驗助理與更新彈窗自適應 125%／150% 高縮放；冒險日誌精準呈現下架課與 Gemini 503 切備援里程碑並補齊白話錯誤翻譯。
+- **可攜版極致瘦身、防毒回滾與 Windows 路徑防爆**：`scripts/build_portable_release.py` 剔除無用 Qt QML／`.obj`／開發工具、重複第二份 `chromedriver.exe` 與未使用之大型模型／DLL，徹底消除 Windows 內建解壓縮 260 字元路徑爆長；複製 `MSVCP140*.dll` 至 `current/runtime/` 根目錄根治乾淨公務機缺 DLL；`Launcher.cs` 補 `-s` 隔離並納入 `auto_update.ps1` 更新與重試回滾鏈；`utils/webdriver_mgr.py` 改為先下載驗證再原子替換（離線不自毀舊驅動）；`requirements-release.txt` 完整鎖齊全部 31 個傳遞套件。
+
 ## 🏆 [V2.3.0] - 2026-11-24
 
 ### 重點更新

@@ -244,10 +244,10 @@ def _read_local_changelog() -> str:
     except (OSError, UnicodeError):
         pass
     return (
-        "V2.3.0 雙平臺穩定性強化與架構瘦身版\n"
-        "• Gemini 3.5 Flash-Lite 升級與跨節點備援鏈\n"
-        "• 雙平臺下架判讀、同源抓正解、長時數重登與自癒修復\n"
-        "• ui_parts / egov 模組化架構與 PySide6-Essentials 瘦身"
+        "V2.3.1 資安加固、雙開防死鎖與可攜版極致瘦身版\n"
+        "• 資安防洩漏、自動更新防竄改與防毒回滾強化\n"
+        "• 雙開測驗防死鎖、背景安全停止與高縮放自適應\n"
+        "• 可攜版極致瘦身並徹底消除 Windows 260 字元路徑上限"
     )
 
 

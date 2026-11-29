@@ -1,6 +1,6 @@
 # 行政效能領航員（Admin Efficiency Pilot）
 
-[![Version](https://img.shields.io/badge/version-V2.3.0-blue.svg)](https://github.com/lianghao02/auto-learning-bot/releases/tag/V2.3.0)
+[![Version](https://img.shields.io/badge/version-V2.3.1-blue.svg)](https://github.com/lianghao02/auto-learning-bot/releases/tag/V2.3.1)
 [![Python](https://img.shields.io/badge/Python-3.13-green.svg)](https://www.python.org/)
 [![Driver](https://img.shields.io/badge/Driver-Selenium-purple.svg)](https://www.selenium.dev/)
 [![Tests](https://img.shields.io/badge/tests-project%20runner-blue.svg)](scripts/run_tests.ps1)
@@ -24,7 +24,7 @@
 
 1. 前往 **[GitHub Releases 最新發行頁面](https://github.com/lianghao02/auto-learning-bot/releases/latest)**。
 2. 在 **Assets** 區塊點擊下載：
-   👉 **`AdminEfficiencyPilot_V2.3.0_Portable.zip`**
+   👉 **`AdminEfficiencyPilot_V2.3.1_Portable.zip`**
 3. **解壓縮**：將下載的 ZIP 壓縮檔完整解壓縮至本機任意資料夾（建議放置於桌面或非系統槽，避免路徑權限問題）。
 4. **啟動**：進入解壓縮後的資料夾，直接雙擊 **`行政效能領航員.exe`**（自帶專屬圖示，點擊直接啟動，無 CMD 黑窗）；亦可雙擊 **`啟動程式.bat`**。
    - 💡 可雙擊 **`建立桌面捷徑.bat`** 一鍵在桌面建立專屬圖示捷徑。
@@ -60,6 +60,12 @@
    若選擇略過測驗，程式檢查並嘗試接續處理問卷；是否可填問卷、是否取得時數仍依平臺規則與成績判定，需自行回平臺確認。
 
 ---
+
+## 🌟 V2.3.1 資安加固、雙開防死鎖與可攜版極致瘦身
+
+- 🔒 **資通安全與公務環境防呆**：臺北 E 大雲端同步全面改傳 `"匿名"`（杜絕回退帳號／身分證）並恢復 Chrome TLS 憑證驗證；修復設定頁清空 Gemini API Key 並同步清除 `.bak`；自動更新加入官方 GitHub 網域白名單、安裝前 SHA-256 二次核對、壓縮炸彈防護與清單外多餘檔案攔截；防毒鎖檔更新回滾全面加固。
+- ⚡ **雙開穩定性與操作體驗**：根治雙開同時彈出測驗視窗主執行緒死鎖、統一雙平臺 `questions.db` 寫入鎖與 `Gemini` 預設值、按停止／退出改背景收尾不假死、高縮放（125%／150%）彈窗與進度條自適應不切字、冒險日誌精準收錄下架課與 AI 503 切備援。
+- 📦 **可攜版極致瘦身與路徑防爆**：剔除未使用的 Qt 開發檔／QML／`.obj`、重複驅動與多餘模型，徹底解決 Windows 內建解壓縮 260 字元路徑上限，補齊乾淨公務機所需 `MSVCP140*.dll`，啟動器 `行政效能領航員.exe` 補齊 `-s` 隔離並鎖齊全部傳遞套件版本。
 
 ## 🌟 V2.3.0 雙平臺穩定性強化、架構模組化與可攜版瘦身
 
