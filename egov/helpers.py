@@ -28,7 +28,7 @@ from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait as _StdWebDriverWait
 
 from utils.app_paths import app_dir, ensure_seeded_database as _std_ensure_seeded_database, log_path, user_data_path
-from utils.config_io import get_db_connection, write_json_atomically
+from utils.config_io import GLOBAL_DB_LOCK, get_db_connection, write_json_atomically
 from utils.helpers import (
     INTERACTIVE_QUIZ_TIMEOUT_SECONDS,
     draw_bar,
@@ -51,7 +51,6 @@ from utils.quiz_policy import (
 from utils.security import is_cloud_sync_enabled, resolve_gas_url, validate_ai_base_url
 from utils.webdriver_mgr import download_best_chromedriver as _std_download_best_chromedriver
 
-GLOBAL_DB_LOCK = threading.Lock()
 EXAM_AI_OUTAGE_DEFER_SECONDS = 600  # AI 服務中斷後延後重考的冷卻時間
 EXAM_AI_OUTAGE_MAX_DEFERS = 3        # 每門課最多寬限幾次，避免 AI 長時間中斷時無限延後
 

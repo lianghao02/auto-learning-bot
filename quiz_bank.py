@@ -196,7 +196,7 @@ def gas_save_questions(course_id, questions_with_answers, course_name='', userna
         'action': 'taipei_quiz_save',
         'course_id': str(course_id),
         'course': course_name,
-        'username': username,
+        'username': username or '匿名',
         'questions': [dict(course_id=course_id, **q) for q in questions_with_answers]
     }
     try:
@@ -227,41 +227,52 @@ def lookup_bank(bank, q_text, threshold=0.75):
 # ── AI 分析答案 ──────────────────────────────────────
 
 def save_ai_answers_to_sqlite(questions_data: list, answers_by_idx: dict):
-    """將 AI 作答結果標準化儲存至本機 SQLite questions.db，達成問過一次永久記住。"""
+    """將 AI 作答結果標準化儲存至本機 SQLite questions.db（含共用鎖與自動建表保護）。"""
     try:
         from utils.app_paths import user_data_path
-        from utils.config_io import get_db_connection
-        db_path = user_data_path("questions.db")
-        conn = get_db_connection(db_path)
-        try:
-            for q in questions_data:
-                idx_str = str(q.get("index", ""))
-                ans_code = answers_by_idx.get(idx_str) or answers_by_idx.get(q.get("name", ""))
-                if not ans_code:
-                    continue
-                q_text = q.get("q_text", "").strip()
-                opts = q.get("options", [])
-                opt_map = {opt["label"].upper(): opt["text"].strip() for opt in opts if "label" in opt and "text" in opt}
+        from utils.config_io import upsert_questions_to_sqlite
 
-                ans_code_str = str(ans_code).strip().upper()
-                codes = [code.strip() for code in ans_code_str.split(',') if code.strip()]
-                texts = [opt_map[code] for code in codes if code in opt_map]
-                resolved_ans = json.dumps(texts, ensure_ascii=False) if len(texts) > 1 else opt_map.get(ans_code_str, str(ans_code).strip())
+        rows = []
+        for q in questions_data:
+            idx_str = str(q.get("index", ""))
+            ans_code = answers_by_idx.get(idx_str) or answers_by_idx.get(q.get("name", ""))
+            if not ans_code:
+                continue
+            q_text = q.get("q_text", "").strip()
+            if not q_text:
+                continue
+            opts = q.get("options", [])
+            opt_map = {opt["label"].upper(): opt["text"].strip() for opt in opts if "label" in opt and "text" in opt}
 
-                opt_a = opt_map.get("A", "")
-                opt_b = opt_map.get("B", "")
-                opt_c = opt_map.get("C", "")
-                opt_d = opt_map.get("D", "")
+            ans_code_str = str(ans_code).strip().upper()
+            codes = [code.strip() for code in ans_code_str.split(',') if code.strip()]
+            texts = [opt_map[code] for code in codes if code in opt_map]
+            resolved_ans = json.dumps(texts, ensure_ascii=False) if len(texts) > 1 else opt_map.get(ans_code_str, str(ans_code).strip())
 
-                conn.execute(
-                    "INSERT OR REPLACE INTO questions (question, option_a, option_b, option_c, option_d, answer) VALUES (?, ?, ?, ?, ?, ?)",
-                    (q_text, opt_a, opt_b, opt_c, opt_d, resolved_ans)
-                )
-            conn.commit()
-        finally:
-            conn.close()
+            rows.append((
+                q_text,
+                opt_map.get("A", ""),
+                opt_map.get("B", ""),
+                opt_map.get("C", ""),
+                opt_map.get("D", ""),
+                resolved_ans,
+            ))
+
+        if rows:
+            db_path = user_data_path("questions.db")
+            upsert_questions_to_sqlite(db_path, rows)
     except Exception as e:
         print(f"  [題庫] 存入本機 SQLite 異常: {e}")
+
+
+def is_ai_enabled(config: dict | None) -> bool:
+    """統一雙平臺判斷是否已啟用 AI 自動作答（預設供應商對齊 Gemini）。"""
+    cfg = config or {}
+    if not cfg.get("ai_auto_solve"):
+        return False
+    provider = cfg.get("ai_provider") or "Gemini"
+    keys = cfg.get("ai_keys") or {}
+    return bool((isinstance(keys, dict) and keys.get(provider)) or cfg.get("ai_api_key"))
 
 
 AI_BATCH_TIMEOUT = 45                 # 單次請求逾時秒數（整卷 10 題，尖峰時段 25 秒常不夠）
@@ -411,7 +422,13 @@ def request_ai_completion(
                 "max_tokens": max_tokens or 1000,
                 "messages": user_msgs or messages,
             }
-            resp = requests.post(f"{base_url}/messages", headers=headers, json=claude_payload, timeout=timeout)
+            resp = requests.post(
+                f"{base_url}/messages",
+                headers=headers,
+                json=claude_payload,
+                timeout=timeout,
+                allow_redirects=False,
+            )
             resp.raise_for_status()
             return resp.json()["content"][0]["text"].strip()
         req_payload = {**base_payload, "model": use_model}
@@ -422,6 +439,7 @@ def request_ai_completion(
             headers=headers,
             json=req_payload,
             timeout=timeout,
+            allow_redirects=False,
         )
         resp.raise_for_status()
         return resp.json()["choices"][0]["message"]["content"].strip()
@@ -625,17 +643,6 @@ def ai_guess_answer(q_text, options, config):
 
     print(f'  [AI] 無法比對回選項，回答: {ai_answer!r}')
     return None
-
-
-def ai_guess_answer_retry(q_text, options, wrong_val, config):
-    """
-    AI 重答：已知 wrong_val 是錯的，排除後重新猜。
-    回傳 val str 或 None。
-    """
-    opts_excl = {v: t for v, t in options.items() if v != wrong_val}
-    if not opts_excl:
-        return None
-    return ai_guess_answer(q_text, opts_excl, config)
 
 
 # ── Moodle 測驗操作 ──────────────────────────────────
@@ -940,9 +947,7 @@ def do_quiz_with_bank(driver, wait, course_id, quiz_view_url, config=None, cours
     config = config or {}
     stats = stats if stats is not None else {}
     stats.update(passed=False, score_num=None, score_unknown=False, ai_used=False, blocked=False)
-    provider = config.get('ai_provider', 'OpenAI')
-    keys = config.get('ai_keys', {}) or {}
-    ai_enabled = bool(config.get('ai_auto_solve') and (keys.get(provider) or config.get('ai_api_key')))
+    ai_enabled = is_ai_enabled(config)
     verified = {}
     best_score = ''
     print(f'\n=== 測驗 (course_id={course_id}) ===')

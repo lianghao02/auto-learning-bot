@@ -119,7 +119,7 @@ try {
 
     New-Item -ItemType Directory -Path $backupRoot | Out-Null
     New-Item -ItemType Directory -Path $backupBootstrap | Out-Null
-    $rootFiles = @('啟動程式.bat', '建立桌面捷徑.bat', '發行說明.txt', 'SHA256SUMS.txt', 'auto_update.ps1')
+    $rootFiles = @('行政效能領航員.exe', '啟動程式.bat', '建立桌面捷徑.bat', '發行說明.txt', 'SHA256SUMS.txt', 'auto_update.ps1')
     foreach ($bootstrapName in $rootFiles) {
         $installedBootstrap = Join-Path $install $bootstrapName
         if (Test-Path -LiteralPath $installedBootstrap) {
@@ -169,15 +169,22 @@ try {
     }
 
     Write-UpdateLog '新版健康檢查通過。'
-    if (Test-Path -LiteralPath $backupRoot) {
-        if (-not (Test-IsChildPath $install $backupRoot)) { throw '備份路徑安全檢查失敗。' }
-        Remove-Item -LiteralPath $backupRoot -Recurse -Force
+    # 健康檢查通過後，暫存與備份清理失敗絕不可觸發回滾，避免防毒掃描鎖檔誤殺已成功的新版
+    try {
+        if (Test-Path -LiteralPath $backupRoot) {
+            if (Test-IsChildPath $install $backupRoot) {
+                Remove-Item -LiteralPath $backupRoot -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+        if (Test-Path -LiteralPath $stagingRoot) {
+            if (Test-IsChildPath $install $stagingRoot) {
+                Remove-Item -LiteralPath $stagingRoot -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+        Remove-TemporaryArchive
+    } catch {
+        Write-UpdateLog ("暫存清理忽略異常：" + $_.Exception.Message)
     }
-    if (Test-Path -LiteralPath $stagingRoot) {
-        if (-not (Test-IsChildPath $install $stagingRoot)) { throw 'staging 清理路徑安全檢查失敗。' }
-        Remove-Item -LiteralPath $stagingRoot -Recurse -Force
-    }
-    Remove-TemporaryArchive
     Write-UpdateLog '更新完成。'
     exit 0
 
@@ -186,22 +193,26 @@ catch {
     Write-UpdateLog ("更新失敗：" + $_.Exception.Message)
     try {
         if ($null -ne $newProcess -and -not $newProcess.HasExited) {
-            Stop-Process -Id $newProcess.Id -Force -ErrorAction SilentlyContinue
+            try {
+                & taskkill /PID $newProcess.Id /T /F 2>$null | Out-Null
+            } catch {
+                Stop-Process -Id $newProcess.Id -Force -ErrorAction SilentlyContinue
+            }
             Wait-Process -Id $newProcess.Id -Timeout 10 -ErrorAction SilentlyContinue
         }
         if ($switched -and (Test-Path -LiteralPath $current)) {
-            Move-Item -LiteralPath $current -Destination $failedRoot
+            Move-ItemWithRetry $current $failedRoot
         }
         if (Test-Path -LiteralPath $backupBootstrap) {
-            foreach ($bootstrapName in @('啟動程式.bat', 'auto_update.ps1')) {
+            foreach ($bootstrapName in $rootFiles) {
                 $savedBootstrap = Join-Path $backupBootstrap $bootstrapName
                 if (Test-Path -LiteralPath $savedBootstrap) {
-                    Copy-Item -LiteralPath $savedBootstrap -Destination (Join-Path $install $bootstrapName) -Force
+                    Copy-Item -LiteralPath $savedBootstrap -Destination (Join-Path $install $bootstrapName) -Force -ErrorAction SilentlyContinue
                 }
             }
         }
         if (Test-Path -LiteralPath $backupCurrent) {
-            Move-Item -LiteralPath $backupCurrent -Destination $current
+            Move-ItemWithRetry $backupCurrent $current
             $oldPythonw = Join-Path $current 'runtime\pythonw.exe'
             if (Test-Path -LiteralPath $oldPythonw) {
                 [void](Start-HiddenPython $oldPythonw $current 'ui.py')
@@ -210,17 +221,17 @@ catch {
         }
         if (Test-Path -LiteralPath $failedRoot) {
             if (Test-IsChildPath $install $failedRoot) {
-                Remove-Item -LiteralPath $failedRoot -Recurse -Force
+                Remove-Item -LiteralPath $failedRoot -Recurse -Force -ErrorAction SilentlyContinue
             }
         }
         if (Test-Path -LiteralPath $stagingRoot) {
             if (Test-IsChildPath $install $stagingRoot) {
-                Remove-Item -LiteralPath $stagingRoot -Recurse -Force
+                Remove-Item -LiteralPath $stagingRoot -Recurse -Force -ErrorAction SilentlyContinue
             }
         }
         if (Test-Path -LiteralPath $backupRoot) {
             if (Test-IsChildPath $install $backupRoot) {
-                Remove-Item -LiteralPath $backupRoot -Recurse -Force
+                Remove-Item -LiteralPath $backupRoot -Recurse -Force -ErrorAction SilentlyContinue
             }
         }
         Remove-TemporaryArchive

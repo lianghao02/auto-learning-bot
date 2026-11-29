@@ -99,12 +99,15 @@ from utils.portable_update import stage_portable_zip
 from utils.security import validate_ai_base_url, verify_file_sha256
 
 from ui_parts.shared import (
+    DEFAULT_RELEASES_URL,
     GLOBAL_QUIZ_DIALOG_LOCK,
     SafeMarkdownBrowser,
     _DownloadProgressSignal,
+    friendly_error_message,
     get_ui_msgbox,
     get_ui_os,
     icon,
+    is_allowed_release_url,
     resource_path,
 )
 
@@ -236,8 +239,13 @@ class UpdateDialog(QDialog):
             content.addWidget(change_title)
             change_body = SafeMarkdownBrowser(self)
             change_body.setMarkdown(self.changelog)
-            change_body.setMinimumHeight(180)
-            change_body.setMaximumHeight(320)
+            screen = QApplication.primaryScreen()
+            max_h = 260
+            if screen is not None:
+                avail_h = screen.availableGeometry().height()
+                max_h = max(110, min(260, avail_h - 320))
+            change_body.setMinimumHeight(min(140, max_h))
+            change_body.setMaximumHeight(max_h)
             change_body.setStyleSheet("""
                 font-size: 11px; color: #555f6e;
                 padding: 8px 12px; background: #eaf4fb;
@@ -284,7 +292,8 @@ class UpdateDialog(QDialog):
         if can_auto_update:
             btn_download.clicked.connect(self._start_download)
         else:
-            btn_download.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(self.url)))
+            safe_url = self.url if is_allowed_release_url(self.url) else DEFAULT_RELEASES_URL
+            btn_download.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(safe_url)))
 
         btn_row.addStretch()
         btn_row.addWidget(btn_later)
@@ -426,6 +435,16 @@ class UpdateDialog(QDialog):
         content.addLayout(btn_row)
         layout.addLayout(content)
 
+    def reject(self):
+        if hasattr(self, "_cancelled") and self._cancelled is not None:
+            self._cancelled.set()
+        super().reject()
+
+    def closeEvent(self, event):
+        if hasattr(self, "_cancelled") and self._cancelled is not None:
+            self._cancelled.set()
+        super().closeEvent(event)
+
     # ---------- 下載邏輯 ----------
     def _start_download(self):
         import tempfile, os
@@ -438,12 +457,18 @@ class UpdateDialog(QDialog):
         if not self.expected_sha256:
             get_ui_msgbox().warning(self, "缺少完整性摘要", "此 Release 未提供 SHA-256 digest，禁止自動安裝。")
             return
+        if not is_allowed_release_url(self.url):
+            get_ui_msgbox().warning(self, "下載網址不受信任", "更新下載網址非官方 GitHub 來源，已中止自動更新。")
+            return
 
+        self._cancelled = threading.Event()
         self._build_stage_two(done=False)
 
-        # 暫存檔案路徑
-        tmp_dir = tempfile.gettempdir()
-        self.downloaded_path = os.path.join(tmp_dir, f"AdminEfficiencyPilot_{self.latest}_Portable.zip")
+        # 使用隨機暫存檔名防範共用 %TEMP% 固定檔名遭預先替換
+        safe_tag = re.sub(r"[^A-Za-z0-9._-]", "_", str(self.latest or "latest"))
+        fd, raw_path = tempfile.mkstemp(prefix=f"aep_update_{safe_tag}_", suffix=".zip")
+        os.close(fd)
+        self.downloaded_path = raw_path
 
         # 訊號
         self._dl_signal = _DownloadProgressSignal()
@@ -459,17 +484,32 @@ class UpdateDialog(QDialog):
         try:
             with _req.get(self.url, stream=True, timeout=30, allow_redirects=True) as r:
                 if r.status_code != 200:
-                    self._dl_signal.failed.emit(f"HTTP {r.status_code}")
+                    if not self._cancelled.is_set():
+                        self._dl_signal.failed.emit(f"伺服器回應異常（HTTP {r.status_code}）")
+                    return
+                if not is_allowed_release_url(r.url):
+                    if not self._cancelled.is_set():
+                        self._dl_signal.failed.emit("下載轉址目標非官方 GitHub 網域，已中止更新。")
                     return
                 total = int(r.headers.get("Content-Length", self.size or 0))
                 downloaded = 0
                 with open(self.downloaded_path, "wb") as f:
                     for chunk in r.iter_content(chunk_size=64 * 1024):
+                        if self._cancelled.is_set():
+                            break
                         if not chunk:
                             continue
                         f.write(chunk)
                         downloaded += len(chunk)
                         self._dl_signal.progress.emit(downloaded, total)
+
+            if self._cancelled.is_set():
+                try:
+                    if os.path.exists(self.downloaded_path):
+                        os.remove(self.downloaded_path)
+                except OSError:
+                    pass
+                return
 
             if self.expected_sha256:
                 if not verify_file_sha256(self.downloaded_path, self.expected_sha256):
@@ -481,11 +521,15 @@ class UpdateDialog(QDialog):
                     self._dl_signal.failed.emit("下載檔案 SHA-256 完整性校驗失敗，檔案可能已受損或遭竄改，已終止更新。")
                     return
 
-            self._dl_signal.finished.emit(self.downloaded_path)
+            if not self._cancelled.is_set():
+                self._dl_signal.finished.emit(self.downloaded_path)
         except Exception as e:
-            self._dl_signal.failed.emit(str(e))
+            if not self._cancelled.is_set():
+                self._dl_signal.failed.emit(friendly_error_message(e))
 
     def _on_progress(self, downloaded: int, total: int):
+        if hasattr(self, "_cancelled") and self._cancelled.is_set():
+            return
         if total > 0:
             self.progress_bar.setRange(0, total)
             self.progress_bar.setValue(downloaded)
@@ -497,6 +541,8 @@ class UpdateDialog(QDialog):
         )
 
     def _on_finished(self, path: str):
+        if hasattr(self, "_cancelled") and self._cancelled.is_set():
+            return
         self.downloaded_path = path
         self._build_stage_two(done=True)
 
@@ -616,9 +662,10 @@ class UpdateDialog(QDialog):
                 self.downloaded_path,
                 install_root(),
                 self.latest,
+                expected_archive_sha256=self.expected_sha256,
             )
         except Exception as e:
-            self._on_failed(f"更新包 staging 驗證失敗：{e}")
+            self._on_failed(f"更新包安全驗證失敗：{e}")
             return
 
         updater = install_root() / "auto_update.ps1"
@@ -626,11 +673,20 @@ class UpdateDialog(QDialog):
             shutil.rmtree(staging_dir, ignore_errors=True)
             self._on_failed("安裝目錄缺少 auto_update.ps1，請手動下載完整 Portable ZIP。")
             return
+
+        # 安裝重啟前先請主視窗停止背景平台與 chromedriver，避免更新腳本搬移目錄遭鎖檔
+        parent_win = self.parent()
+        if parent_win is not None and hasattr(parent_win, "_stop_all_platforms_sync"):
+            try:
+                parent_win._stop_all_platforms_sync()
+            except Exception:
+                pass
+
         try:
             si = subprocess.STARTUPINFO()
             si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
             si.wShowWindow = 0
-            subprocess.Popen(
+            proc = subprocess.Popen(
                 [
                     "powershell",
                     "-NoProfile",
@@ -653,6 +709,15 @@ class UpdateDialog(QDialog):
                 startupinfo=si,
                 close_fds=True,
             )
+            # 短暫檢查是否因機關 GPO 群組原則封鎖 PowerShell 而秒退
+            time.sleep(0.6)
+            rc = proc.poll()
+            if rc is not None and rc != 0:
+                shutil.rmtree(staging_dir, ignore_errors=True)
+                self._on_failed(
+                    f"更新腳本遭到系統中止（代碼 {rc}，常見原因為機關原則限制 PowerShell 腳本執行），請改由網頁手動下載解壓。"
+                )
+                return
         except Exception as e:
             shutil.rmtree(staging_dir, ignore_errors=True)
             self._on_failed(f"無法啟動更新程式：{e}")
@@ -699,7 +764,14 @@ class InteractiveQuizDialog(QDialog):
                 self.config = {}
 
         self.setWindowTitle(f"📝 測驗作答助理 - {course_name}")
-        self.resize(880, 620)
+        screen = QApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            target_w = max(560, min(880, avail.width() - 40))
+            target_h = max(400, min(620, avail.height() - 48))
+            self.resize(target_w, target_h)
+        else:
+            self.resize(880, 620)
         self.setModal(True)
 
         self.prompt_text = format_quiz_prompt(course_name, questions_data)
@@ -725,16 +797,20 @@ class InteractiveQuizDialog(QDialog):
 
         # 頂部狀態列（課程名稱與倒數計時）
         top_bar = QHBoxLayout()
+        top_bar.setSpacing(10)
         title_lbl = QLabel(f"<b>課程：</b>{self.course_name}", self)
-        title_lbl.setStyleSheet("font-size: 15px; color: #1E293B; font-weight: bold;")
-        top_bar.addWidget(title_lbl)
-
-        top_bar.addStretch()
+        title_lbl.setStyleSheet("font-size: 14px; color: #1E293B; font-weight: bold;")
+        title_lbl.setWordWrap(True)
+        title_lbl.setToolTip(self.course_name)
+        title_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        top_bar.addWidget(title_lbl, 1)
 
         m, s = divmod(self.remaining_sec, 60)
-        self.timer_lbl = QLabel(f"⏱️ 剩餘作答時間: {m:02d}:{s:02d}（上限 180 秒／03:00）", self)
+        self.timer_lbl = QLabel(f"⏱️ 剩餘 {m:02d}:{s:02d}", self)
+        self.timer_lbl.setToolTip(f"作答時間上限 {self.remaining_sec} 秒")
         self.timer_lbl.setStyleSheet("font-size: 14px; color: #DC2626; font-weight: bold;")
-        top_bar.addWidget(self.timer_lbl)
+        self.timer_lbl.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
+        top_bar.addWidget(self.timer_lbl, 0)
         layout.addLayout(top_bar)
 
         # 中間左右分割：左側 AI Prompt / 右側答案回貼
@@ -957,7 +1033,7 @@ class InteractiveQuizDialog(QDialog):
         self.remaining_sec -= 1
         if self.remaining_sec > 0:
             m, s = divmod(self.remaining_sec, 60)
-            self.timer_lbl.setText(f"⏱️ 剩餘作答時間: {m:02d}:{s:02d}（上限 180 秒／03:00）")
+            self.timer_lbl.setText(f"⏱️ 剩餘 {m:02d}:{s:02d}")
         else:
             self.timer.stop()
             self.timer_lbl.setText("⏱️ 已逾時（180 秒已到），等待決策...")

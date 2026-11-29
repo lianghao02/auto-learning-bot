@@ -21,17 +21,30 @@ namespace AdminEfficiencyPilot
                 string configPath = Path.Combine(dataDir, "config.json");
                 string configExample = Path.Combine(currentDir, "config.json.example");
 
-                if (!Directory.Exists(dataDir))
+                try
                 {
-                    Directory.CreateDirectory(dataDir);
+                    if (!Directory.Exists(dataDir))
+                    {
+                        Directory.CreateDirectory(dataDir);
+                    }
+                    if (!Directory.Exists(logsDir))
+                    {
+                        Directory.CreateDirectory(logsDir);
+                    }
+                    if (!File.Exists(configPath) && File.Exists(configExample))
+                    {
+                        File.Copy(configExample, configPath, false);
+                    }
                 }
-                if (!Directory.Exists(logsDir))
+                catch (UnauthorizedAccessException)
                 {
-                    Directory.CreateDirectory(logsDir);
-                }
-                if (!File.Exists(configPath) && File.Exists(configExample))
-                {
-                    File.Copy(configExample, configPath, false);
+                    MessageBox.Show(
+                        "目前資料夾沒有寫入權限（例如位於 C:\\Program Files 或唯讀網路磁碟）。\n\n請將整個資料夾移至「桌面」或「D 槽」等可寫入位置後再執行。",
+                        "行政效能領航員 - 資料夾權限不足",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Warning
+                    );
+                    return;
                 }
 
                 if (!File.Exists(runtimePythonw) || !File.Exists(uiScript))
@@ -48,13 +61,26 @@ namespace AdminEfficiencyPilot
                 ProcessStartInfo startInfo = new ProcessStartInfo
                 {
                     FileName = runtimePythonw,
-                    Arguments = "-B ui.py",
+                    Arguments = "-B -s ui.py",
                     WorkingDirectory = currentDir,
                     UseShellExecute = false,
                     CreateNoWindow = true
                 };
 
-                Process.Start(startInfo);
+                Process proc = Process.Start(startInfo);
+                if (proc != null && proc.WaitForExit(1500) && proc.ExitCode != 0)
+                {
+                    string errLog = Path.Combine(logsDir, "startup_error.log");
+                    string hint = File.Exists(errLog)
+                        ? "詳細錯誤已寫入：data\\logs\\startup_error.log"
+                        : "可能是防毒軟體封鎖或缺少系統元件，請嘗試重新解壓完整壓縮檔。";
+                    MessageBox.Show(
+                        "程式啟動失敗（退出代碼 " + proc.ExitCode + "）。\n\n" + hint,
+                        "行政效能領航員 - 啟動失敗",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Error
+                    );
+                }
             }
             catch (Exception ex)
             {

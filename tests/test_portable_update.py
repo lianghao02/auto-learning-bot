@@ -95,11 +95,11 @@ class PortableUpdateTests(unittest.TestCase):
         data = {
             "tag_name": self.VERSION,
             "body": "## 更新",
-            "html_url": "https://github.example/release",
+            "html_url": "https://github.com/lianghao02/auto-learning-bot/releases/tag/V9.9.9",
             "assets": [
                 {
                     "name": f"AdminEfficiencyPilot_{self.VERSION}_Portable.zip",
-                    "browser_download_url": "https://github.example/file.zip",
+                    "browser_download_url": "https://github.com/lianghao02/auto-learning-bot/releases/download/V9.9.9/AdminEfficiencyPilot_V9.9.9_Portable.zip",
                     "size": 123,
                     "digest": digest,
                 }
@@ -107,41 +107,77 @@ class PortableUpdateTests(unittest.TestCase):
         }
         self.assertEqual(
             parse_release_update(data, "V1.0.0"),
-            (self.VERSION, "## 更新", "https://github.example/file.zip", 123, digest),
+            (
+                self.VERSION,
+                "## 更新",
+                "https://github.com/lianghao02/auto-learning-bot/releases/download/V9.9.9/AdminEfficiencyPilot_V9.9.9_Portable.zip",
+                123,
+                digest,
+            ),
         )
 
     def test_missing_digest_forces_manual_release_url(self):
         data = {
             "tag_name": self.VERSION,
-            "html_url": "https://github.example/release",
+            "html_url": "https://github.com/lianghao02/auto-learning-bot/releases/tag/V9.9.9",
             "assets": [
                 {
                     "name": f"AdminEfficiencyPilot_{self.VERSION}_Portable.zip",
-                    "browser_download_url": "https://github.example/file.zip",
+                    "browser_download_url": "https://github.com/lianghao02/auto-learning-bot/releases/download/V9.9.9/file.zip",
                     "size": 123,
                 }
             ],
         }
         info = parse_release_update(data, "V1.0.0")
-        self.assertEqual(info[2], "https://github.example/release")
+        self.assertEqual(info[2], "https://github.com/lianghao02/auto-learning-bot/releases/tag/V9.9.9")
         self.assertEqual(info[4], "")
 
     def test_non_hex_digest_forces_manual_release_url(self):
         data = {
             "tag_name": self.VERSION,
-            "html_url": "https://github.example/release",
+            "html_url": "https://github.com/lianghao02/auto-learning-bot/releases/tag/V9.9.9",
             "assets": [
                 {
                     "name": f"AdminEfficiencyPilot_{self.VERSION}_Portable.zip",
-                    "browser_download_url": "https://github.example/file.zip",
+                    "browser_download_url": "https://github.com/lianghao02/auto-learning-bot/releases/download/V9.9.9/file.zip",
                     "size": 123,
                     "digest": "sha256:" + "z" * 64,
                 }
             ],
         }
         info = parse_release_update(data, "V1.0.0")
-        self.assertEqual(info[2], "https://github.example/release")
+        self.assertEqual(info[2], "https://github.com/lianghao02/auto-learning-bot/releases/tag/V9.9.9")
         self.assertEqual(info[4], "")
+
+    def test_rejects_unlisted_extra_file_and_bad_tag_or_domain(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            install = root / "install"
+            install.mkdir()
+            archive = self._make_valid_zip(root)
+            with zipfile.ZipFile(archive, "a") as bundle:
+                bundle.writestr(f"行政效能領航員_{self.VERSION}_Portable/current/runtime/sitecustomize.py", b"evil")
+            with self.assertRaisesRegex(ValueError, "多餘檔案"):
+                stage_portable_zip(archive, install, self.VERSION)
+
+        self.assertIsNone(parse_release_update({"tag_name": "V9.9.9/../../evil"}, "V1.0.0"))
+        bad_domain = parse_release_update(
+            {
+                "tag_name": self.VERSION,
+                "html_url": "https://evil.example/phish",
+                "assets": [
+                    {
+                        "name": f"AdminEfficiencyPilot_{self.VERSION}_Portable.zip",
+                        "browser_download_url": "https://evil.example/evil.zip",
+                        "size": 123,
+                        "digest": "sha256:" + "a" * 64,
+                    }
+                ],
+            },
+            "V1.0.0",
+        )
+        self.assertEqual(bad_domain[2], "https://github.com/lianghao02/auto-learning-bot/releases/latest")
+        self.assertEqual(bad_domain[4], "")
 
     def test_build_portable_release_includes_split_package_dirs_and_slim_qt(self):
         from scripts import build_portable_release

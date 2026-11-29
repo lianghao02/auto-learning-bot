@@ -114,11 +114,14 @@ _DRIVER_LOCK = threading.Lock()
 _ACTIVE_DRIVER = None
 _TAIPEI_IS_HIDDEN = False
 
-def force_close_active_driver():
+def force_close_active_driver(expected_driver=None):
     global _ACTIVE_DRIVER
     with _DRIVER_LOCK:
-        driver = _ACTIVE_DRIVER
-        _ACTIVE_DRIVER = None
+        if expected_driver is not None and _ACTIVE_DRIVER is not expected_driver:
+            driver = expected_driver
+        else:
+            driver = _ACTIVE_DRIVER
+            _ACTIVE_DRIVER = None
     if driver is not None:
         try:
             driver.quit()
@@ -1075,9 +1078,11 @@ def get_scorm_player_url(driver, wait, course_url, config=None, modules=None):
         except Exception:
             pass
 
-    # 3 次皆未成功，產生詳細診斷除錯快照
+    # 3 次皆未成功，產生詳細診斷除錯快照（寫入 data/debug/，避免污染可攜版 current/）
     try:
-        debug_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'debug')
+        from utils.app_paths import data_dir
+        from utils.security import sanitize_url_for_log
+        debug_dir = str(data_dir(create=True) / 'debug')
         os.makedirs(debug_dir, exist_ok=True)
         course_id_str = 'unknown'
         if modules and modules.get('course_id'):
@@ -1088,7 +1093,7 @@ def get_scorm_player_url(driver, wait, course_url, config=None, modules=None):
         screenshot_path = os.path.join(debug_dir, f'scorm_fail_{course_id_str}.png')
         driver.save_screenshot(screenshot_path)
         print(f'  📸 已儲存除錯截圖至: {screenshot_path}')
-        print(f'  🔍 當前頁面 URL: {driver.current_url}')
+        print(f'  🔍 當前頁面 URL: {sanitize_url_for_log(driver.current_url)}')
         print(f'  🔍 當前頁面 Title: {driver.title}')
     except Exception as _e:
         print(f'  ⚠️ 儲存除錯快照失敗: {_e}')
@@ -1465,7 +1470,10 @@ def run_taipei_eda(config_override=None, should_continue=None, log_callback=None
                 pass
 
         # 只重導向一次 stdout，不再包進 _Tee（避免疊套）
-        sys.stdout = _UILog()
+        ui_stdout = _UILog()
+        sys.stdout = ui_stdout
+    else:
+        ui_stdout = None
 
     driver = None
     lock_path = _acquire_taipei_run_lock()
@@ -1492,10 +1500,6 @@ def run_taipei_eda(config_override=None, should_continue=None, log_callback=None
         opts.add_argument('--disable-background-timer-throttling')
         opts.add_argument('--disable-backgrounding-occluded-windows')
         opts.add_argument('--disable-renderer-backgrounding')
-        # 防禦臺北E大資安升級引發的混合內容(HTTPS/HTTP)或不安全警告阻擋
-        opts.add_argument('--allow-running-insecure-content')
-        opts.add_argument('--ignore-certificate-errors')
-        opts.add_argument('--allow-insecure-localhost')
 
         # ── Chrome Driver 路徑：優先使用 app.py 下載的 chromedriver ─────────
         try:
@@ -1654,7 +1658,7 @@ def run_taipei_eda(config_override=None, should_continue=None, log_callback=None
                     quiz_view_url=quiz_url,
                     config=config,
                     course_name=course.get('name', ''),
-                    username=config.get('name', '') or config.get('account', ''),
+                    username='匿名',
                     quiz_interactive_callback=quiz_interactive_callback or config.get('quiz_interactive_callback'),
                     min_pass_score=req_score,
                     stats=quiz_stats,
@@ -1797,9 +1801,9 @@ def run_taipei_eda(config_override=None, should_continue=None, log_callback=None
             print('\n✅ 已確認所有課程完成。')
         return not stopped and not final_incomplete
     finally:
-        force_close_active_driver()
+        force_close_active_driver(expected_driver=driver)
         _release_taipei_run_lock(lock_path)
-        if log_callback:
+        if log_callback and sys.stdout is ui_stdout:
             sys.stdout = original_stdout
 
 

@@ -145,7 +145,24 @@ def mask_api_key(key: str | None) -> str:
         return ""
     if len(raw) <= 8:
         return "***"
+    if len(raw) <= 14:
+        return f"{raw[:2]}***{raw[-2:]}"
     return f"{raw[:6]}***{raw[-4:]}"
+
+
+def sanitize_url_for_log(url: str | None) -> str:
+    """剝除網址中的查詢參數、片段與帳密資訊，避免日誌意外記下 SSO/Token。"""
+    raw = str(url or "").strip()
+    if not raw:
+        return ""
+    try:
+        parsed = urlsplit(raw)
+        if not parsed.scheme or not parsed.hostname:
+            return raw.split("?", 1)[0].split("#", 1)[0]
+        port = f":{parsed.port}" if parsed.port else ""
+        return f"{parsed.scheme}://{parsed.hostname}{port}{parsed.path}"
+    except ValueError:
+        return raw.split("?", 1)[0].split("#", 1)[0]
 
 
 class DailyQuotaTracker:

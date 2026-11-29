@@ -58,6 +58,17 @@ class ValidateAiBaseUrlTests(unittest.TestCase):
                 path.with_suffix(".json.bak").read_text(encoding="utf-8"),
                 '{"version": 1}',
             )
+            write_json_atomically(path, {"version": 3}, scrub_backup=True)
+            self.assertFalse(path.with_suffix(".json.bak").exists())
+
+    def test_sanitize_url_and_short_api_key_mask(self):
+        from utils.security import mask_api_key, sanitize_url_for_log
+        self.assertEqual(
+            sanitize_url_for_log("https://elearn.hrd.gov.tw/login?ticket=SECRET123#frag"),
+            "https://elearn.hrd.gov.tw/login",
+        )
+        self.assertEqual(mask_api_key("1234567890"), "12***90")
+        self.assertEqual(mask_api_key("AIzaSy12345678905678"), "AIzaSy***5678")
 
     def test_daily_quota_tracker_and_dashboard_cards(self):
         from utils.security import DailyQuotaTracker, format_course_dashboard_card, format_batch_summary_card

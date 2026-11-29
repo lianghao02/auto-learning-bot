@@ -475,17 +475,38 @@ class MainWindow(QWidget):
         super().changeEvent(event)
 
     def quit_app(self):
-        """完全退出程式並釋放所有資源"""
-        self._stop_all_platforms()
+        """完全退出程式並於背景安全釋放資源，避免介面假死"""
+        self._stop_all_platforms(exit_after=True)
         if hasattr(self, "tray_icon"):
             self.tray_icon.hide()
-        QApplication.quit()
+        self.hide()
+        QApplication.processEvents()
+        QTimer.singleShot(400, QApplication.quit)
 
-    def _start_single_platform(self, key):
+    def _stop_all_platforms_sync(self):
+        """提供自動更新重啟前同步釋放瀏覽器與執行緒。"""
+        for pilot, thread in (
+            (self.taipei_pilot, self.taipei_thread),
+            (self.egov_pilot, self.egov_thread),
+        ):
+            if pilot:
+                pilot.running = False
+                try:
+                    pilot._cleanup()
+                except Exception:
+                    pass
+            if thread and thread.is_alive():
+                thread.join(timeout=3)
+        self.taipei_pilot = None
+        self.taipei_thread = None
+        self.egov_pilot = None
+        self.egov_thread = None
+
+    def _start_single_platform(self, key, *, quiet_if_missing: bool = False):
         # 🛡️ 若使用者在設定分頁修改了帳密或 API Key 卻忘記按儲存，啟動前自動驗證並儲存套用
         if hasattr(self.immersive, "settings_panel") and self.immersive.settings_panel.has_unsaved_changes():
             if not self.immersive.settings_panel.save_settings(silent=True):
-                return
+                return False
 
         config_from_entry = load_config_data()
         accounts = config_from_entry.get("accounts", [])
@@ -496,36 +517,50 @@ class MainWindow(QWidget):
         else:
             acc_data = next((a for a in accounts if a.get("login_type") == key), None)
 
+        panel = self.immersive.taipei_panel if key == "taipei_eda" else self.immersive.egov_panel
+        platform_name = "臺北E大" if key == "taipei_eda" else "e等公務員"
+
         if not acc_data:
             logger.warning(f"⚠️ 找不到平台 {key} 的對應帳號設定")
-            platform_name = "臺北E大" if key == "taipei_eda" else "e等公務員"
-            QMessageBox.warning(
-                self,
-                "尚未設定帳號",
-                f"找不到{platform_name}的專用帳號。\n請先到『帳號與系統設定』完成設定。",
-            )
-            return
+            if quiet_if_missing:
+                panel.append_text(f"ℹ️ 尚未設定{platform_name}帳號，本次雙開自動略過此平臺。")
+            else:
+                QMessageBox.warning(
+                    self,
+                    "尚未設定帳號",
+                    f"找不到{platform_name}的專用帳號。\n請先到『帳號與系統設定』完成設定。",
+                )
+            return False
 
         full_config = acc_data.copy()
         full_config.update(config_from_entry.get("settings", {}))
         # 🔒 即時讀取 UI 最新『背景執行』與『雲端同步』勾選狀態
         full_config["headless"] = self.immersive.settings_panel.headless_cb.isChecked()
         full_config["cloud_sync_enabled"] = self.immersive.settings_panel.cloud_sync_cb.isChecked()
-        panel = self.immersive.taipei_panel if key == "taipei_eda" else self.immersive.egov_panel
         exam_mode = panel.exam_mode_combo.currentData() or "sqlite"
         full_config["skip_exam_for_session"] = (exam_mode == "skip")
         full_config["interactive_quiz_for_session"] = (exam_mode == "interactive")
+
         if exam_mode == "gemini_direct":
+            from quiz_bank import is_ai_enabled
             full_config["ai_auto_solve"] = True
-            logger.info("本次執行已啟用「4. Gemini API 批次直連 ⭐」模式（自動背景極速作答）。")
+            if not is_ai_enabled(full_config):
+                QMessageBox.warning(
+                    self,
+                    "尚未填寫 Gemini API Key",
+                    "您選擇了「Gemini API 批次作答」模式，但目前尚未在『帳號與系統設定』填入 API Key。\n\n請先填寫金鑰並儲存，或改選「SQLite 題庫秒殺／人機協同」模式。",
+                )
+                return False
+            mode_msg = "本次執行已啟用「4. Gemini API 批次直連 ⭐」模式（自動背景極速作答）。"
         elif exam_mode == "skip":
-            logger.info("本次執行已啟用「3. 跳過測驗模式（先填問卷）」模式。")
+            mode_msg = "本次執行已啟用「3. 跳過測驗模式（先填問卷）」模式。"
         elif exam_mode == "interactive":
-            logger.info("本次執行已啟用「2. 人機協同助理彈窗模式（彈窗回貼／一鍵作答）」模式。")
+            mode_msg = "本次執行已啟用「2. 人機協同助理彈窗模式（彈窗回貼／一鍵作答）」模式。"
         else:
             full_config["ai_auto_solve"] = False
-            logger.info("本次執行採用「1. SQLite 題庫秒殺模式（本機題庫優先）」模式。")
-
+            mode_msg = "本次執行採用「1. SQLite 題庫秒殺模式（本機題庫優先）」模式。"
+        logger.info(mode_msg)
+        panel.append_text(f"ℹ️ {mode_msg}")
 
         if key == "taipei_eda":
             # 檢查並自動清理已死掉的舊 Thread
@@ -535,7 +570,7 @@ class MainWindow(QWidget):
 
             if self.taipei_thread and self.taipei_thread.is_alive():
                 logger.warning("⚠️ 臺北E大流程已在運行中")
-                return
+                return False
             full_config["login_type"] = "taipei_eda"
             self.taipei_pilot = AdminEfficiencyPilot(
                 config_override=full_config,
@@ -545,10 +580,26 @@ class MainWindow(QWidget):
                 course_state_callback=self.immersive.taipei_panel.emit_course_state,
             )
             self.taipei_pilot.running = True
-            self.taipei_thread = threading.Thread(target=self.taipei_pilot.run, daemon=True)
+            pilot_ref = self.taipei_pilot
+
+            def _run_taipei_worker():
+                try:
+                    pilot_ref.run()
+                finally:
+                    if self.taipei_pilot is pilot_ref:
+                        self.taipei_pilot = None
+                        self.taipei_thread = None
+                    panel.run_finished_signal.emit(False, "● 本次臺北E大流程已結束，可再次開始執行")
+
+            self.taipei_thread = threading.Thread(target=_run_taipei_worker, daemon=True)
             self.taipei_thread.start()
-            panel.set_running_state(True, "● 執行中：正在啟動臺北E大流程")
+            panel.set_running_state(
+                True,
+                "● 執行中：正在啟動臺北E大流程",
+                headless=bool(full_config.get("headless", False)),
+            )
             logger.info("🚀 臺北E大流程已啟動")
+            return True
 
         else:  # ecpa / egov
             # 檢查並自動清理已死掉的舊 Thread
@@ -558,7 +609,7 @@ class MainWindow(QWidget):
 
             if self.egov_thread and self.egov_thread.is_alive():
                 logger.warning("⚠️ e等公務員流程已在運行中")
-                return
+                return False
             self.egov_pilot = AdminEfficiencyPilot(
                 config_override=full_config,
                 log_callback=self.immersive.egov_panel.append_text,
@@ -567,62 +618,95 @@ class MainWindow(QWidget):
                 course_state_callback=self.immersive.egov_panel.emit_course_state,
             )
             self.egov_pilot.running = True
-            self.egov_thread = threading.Thread(target=self.egov_pilot.run, daemon=True)
-            self.egov_thread.start()
-            panel.set_running_state(True, "● 執行中：正在啟動 e等公務員流程")
-            logger.info(f"🚀 e等公務員流程已啟動 (登入模式: {full_config.get('login_type')})")
+            pilot_ref = self.egov_pilot
 
-    def _stop_single_platform(self, key):
+            def _run_egov_worker():
+                try:
+                    pilot_ref.run()
+                finally:
+                    if self.egov_pilot is pilot_ref:
+                        self.egov_pilot = None
+                        self.egov_thread = None
+                    panel.run_finished_signal.emit(False, "● 本次 e等公務員流程已結束，可再次開始執行")
+
+            self.egov_thread = threading.Thread(target=_run_egov_worker, daemon=True)
+            self.egov_thread.start()
+            panel.set_running_state(
+                True,
+                "● 執行中：正在啟動 e等公務員流程",
+                headless=bool(full_config.get("headless", False)),
+            )
+            logger.info(f"🚀 e等公務員流程已啟動 (登入模式: {full_config.get('login_type')})")
+            return True
+
+    def _stop_single_platform(self, key, *, exit_after: bool = False):
         if key == "taipei_eda":
-            if self.taipei_pilot:
-                self.taipei_pilot.running = False
-                try:
-                    self.taipei_pilot._cleanup()
-                except Exception:
-                    pass
-            self.taipei_pilot = None
-            self.taipei_thread = None
-            self.immersive.taipei_panel.set_running_state(False, "● 已停止臺北E大流程")
-            logger.info("🛑 已停止臺北E大流程")
+            pilot = self.taipei_pilot
+            thread = self.taipei_thread
+            panel = self.immersive.taipei_panel
+            label = "臺北E大"
         else:
-            if self.egov_pilot:
-                self.egov_pilot.running = False
+            pilot = self.egov_pilot
+            thread = self.egov_thread
+            panel = self.immersive.egov_panel
+            label = "e等公務員"
+
+        if pilot:
+            pilot.running = False
+        if not exit_after:
+            panel.set_stopping_state(f"● 正在安全停止{label}流程與關閉瀏覽器…")
+            panel.append_text(f"🛑 正在停止{label}流程，請稍候瀏覽器收尾...")
+        logger.info(f"🛑 正在停止{label}流程")
+
+        def _cleanup_worker():
+            if pilot:
                 try:
-                    self.egov_pilot._cleanup()
+                    pilot._cleanup()
                 except Exception:
                     pass
-            self.egov_pilot = None
-            self.egov_thread = None
-            self.immersive.egov_panel.set_running_state(False, "● 已停止 e等公務員流程")
-            logger.info("🛑 已停止e等公務員流程")
+            if thread and thread.is_alive():
+                thread.join(timeout=5)
+            if key == "taipei_eda":
+                if self.taipei_pilot is pilot:
+                    self.taipei_pilot = None
+                    self.taipei_thread = None
+            else:
+                if self.egov_pilot is pilot:
+                    self.egov_pilot = None
+                    self.egov_thread = None
+            if not exit_after:
+                panel.run_finished_signal.emit(False, f"● 已停止{label}流程")
+
+        threading.Thread(target=_cleanup_worker, daemon=True).start()
 
     def _toggle_platform_browser(self, key, visible):
-        if key == "taipei_eda":
-            from taipei_eda_course import toggle_taipei_driver_visibility
-            toggle_taipei_driver_visibility(visible)
-            if self.taipei_pilot:
-                self.taipei_pilot.toggle_chrome_visibility(visible)
-        else:
-            if self.egov_pilot:
-                self.egov_pilot.toggle_chrome_visibility(visible)
+        def _toggle_worker():
+            if key == "taipei_eda":
+                from taipei_eda_course import toggle_taipei_driver_visibility
+                toggle_taipei_driver_visibility(visible)
+                if self.taipei_pilot:
+                    self.taipei_pilot.toggle_chrome_visibility(visible)
+            else:
+                if self.egov_pilot:
+                    self.egov_pilot.toggle_chrome_visibility(visible)
+
+        threading.Thread(target=_toggle_worker, daemon=True).start()
 
     def _start_all_platforms(self):
         logger.info("🚀 正在啟動全自動一鍵雙開...")
-        self._start_single_platform("taipei_eda")
-        self._start_single_platform("ecpa")
+        started_taipei = self._start_single_platform("taipei_eda", quiet_if_missing=True)
+        started_egov = self._start_single_platform("ecpa", quiet_if_missing=True)
+        if not started_taipei and not started_egov:
+            QMessageBox.warning(
+                self,
+                "尚未設定帳號",
+                "尚未設定任何平臺的帳號。\n請先到『帳號與系統設定』完成設定後再開始執行。",
+            )
 
-    def _stop_all_platforms(self):
+    def _stop_all_platforms(self, *, exit_after: bool = False):
         logger.info("🛑 正在停止所有平台的自動化流程...")
-        self._stop_single_platform("taipei_eda")
-        self._stop_single_platform("ecpa")
-
-    def go_immersive(self, account_data):
-        self.resize(1000, 650)
-        self.stack.setCurrentWidget(self.immersive)
-        self.immersive.start(account_data.get("name", "使用者"))
-        # 依目前選擇的帳號自動啟動該平臺
-        login_type = account_data.get("login_type", "ecpa")
-        self._start_single_platform(login_type)
+        self._stop_single_platform("taipei_eda", exit_after=exit_after)
+        self._stop_single_platform("ecpa", exit_after=exit_after)
 
     def _on_usage_stats(self, stats):
         online = stats.get("online") or stats.get("online_count")
@@ -722,8 +806,9 @@ class MainWindow(QWidget):
         self._show_version_dialog()
 
     def _on_manual_update_failed(self, err_msg):
+        from ui_parts.shared import friendly_error_message
         self._reset_check_update_btn()
-        QMessageBox.warning(self, "檢查更新", f"連線至 GitHub 檢查更新失敗：\n{err_msg}")
+        QMessageBox.warning(self, "檢查更新", f"連線至 GitHub 檢查更新失敗：\n{friendly_error_message(err_msg)}")
 
     def _handle_manual_check_update(self):
         """手動點擊「檢查更新」：即時連線 GitHub API 檢查並透過 Qt Signal 安全回傳主線程"""

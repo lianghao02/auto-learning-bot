@@ -83,6 +83,28 @@ class LogFeedTests(unittest.TestCase):
         self.assertFalse(self.feed.live.active)
         self.assertEqual(self.feed.issue_count, 0)
 
+    def test_unavailable_course_and_ai_fallback_classification(self):
+        self.add_all([
+            "12:30:01 [INFO] ⏩ 課程「舊課程」平臺已下架，本輪自動略過",
+            "12:30:02 [INFO] ⚠️ [AI批次] 暫時性錯誤：API 呼叫失敗 (HTTP 503 模型過載)",
+            "12:30:03 [INFO] ⏳ [AI批次] 5 秒後重試（第 2/3 次，模型 gemini-3.6-flash）",
+            "12:30:04 [INFO] ℹ️ 本門課程尚未完成（未通過）",
+        ])
+        skip_e, err_503, retry_e, neg_e = self.feed.entries
+        self.assertEqual(skip_e.kind, "milestone")
+        self.assertTrue(matches_filter(skip_e, "key"))
+        self.assertTrue(matches_filter(skip_e, "study"))
+        self.assertEqual(err_503.level, "WARNING")
+        self.assertEqual(retry_e.kind, "milestone")
+        self.assertTrue(matches_filter(retry_e, "key"))
+        self.assertFalse(neg_e.is_success)
+
+        small_feed = LogFeed(max_entries=2)
+        small_feed.add("⚠️ 警告一")
+        small_feed.add("ℹ️ 訊息二")
+        small_feed.add("ℹ️ 訊息三")
+        self.assertEqual(small_feed.issue_count, 0)
+
 
 class TaipeiScoreParsingTests(unittest.TestCase):
     def test_score_formats(self):

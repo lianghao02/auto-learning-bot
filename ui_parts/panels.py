@@ -117,6 +117,8 @@ class PlatformTabPanel(QWidget):
     log_signal = Signal(str)
     quiz_interactive_signal = Signal(str, list, int, object)
     course_state_signal = Signal(object)
+    run_finished_signal = Signal(bool, str)
+    progress_signal = Signal(int, int, str)
 
     def __init__(self, platform_key, platform_title, on_start, on_stop, on_toggle_browser):
         super().__init__()
@@ -214,8 +216,10 @@ class PlatformTabPanel(QWidget):
                 padding: 6px 14px; font-weight: bold; font-size: 12px; border: none;
             }
             QPushButton:hover { background: #657489; }
+            QPushButton:disabled { background: #DDD9D3; color: #8A8782; }
         """)
         self.toggle_browser_btn.clicked.connect(self._handle_toggle_browser)
+        self.toggle_browser_btn.setEnabled(False)
 
         self.assistant_art = assistant_label(resource_path("icons/office/office_assistant.png"))
         top_ctrl_row.addWidget(self.assistant_art)
@@ -454,16 +458,20 @@ class PlatformTabPanel(QWidget):
         self.log_signal.connect(self._append_text_safe)
         self.quiz_interactive_signal.connect(self._handle_quiz_interactive_request)
         self.course_state_signal.connect(self._handle_course_state_update)
+        self.run_finished_signal.connect(self._on_run_finished)
+        self.progress_signal.connect(self._apply_progress_safe)
+
+    def _on_run_finished(self, is_running: bool, message: str):
+        self.set_running_state(is_running, message or None)
 
     def _handle_quiz_interactive_request(self, course_name, questions_data, timeout_sec, holder):
         event, res_holder = holder
         try:
-            # 🔒 全域排隊互斥鎖：確保雙開時同一時間僅有一個測驗助理彈窗，徹底防範 Qt 巢狀事件循環閃退
-            with GLOBAL_QUIZ_DIALOG_LOCK:
-                cfg = self.config if hasattr(self, 'config') and self.config else None
-                dlg = InteractiveQuizDialog(course_name, questions_data, timeout_sec, parent=self, config=cfg)
-                dlg.exec()
-                res_holder["result"] = dlg.parsed_result
+            # 互斥鎖已移至背景執行緒 prompt_quiz_interactive()，主執行緒僅安全開啟單一彈窗，杜絕自我死鎖
+            cfg = self.config if hasattr(self, 'config') and self.config else None
+            dlg = InteractiveQuizDialog(course_name, questions_data, timeout_sec, parent=self, config=cfg)
+            dlg.exec()
+            res_holder["result"] = dlg.parsed_result
 
         except Exception as e:
             logger.error(f"人機協同彈窗發生異常: {e}")
@@ -473,12 +481,15 @@ class PlatformTabPanel(QWidget):
             event.set()
 
     def prompt_quiz_interactive(self, course_name: str, questions_data: list, timeout_sec: int = INTERACTIVE_QUIZ_TIMEOUT_SECONDS):
-        event = threading.Event()
-        res_holder = {"result": None}
-        self.quiz_interactive_signal.emit(course_name, questions_data, timeout_sec, (event, res_holder))
-        # 等待使用者作答完成或對話框關閉
-        event.wait()
-        return res_holder["result"]
+        if GLOBAL_QUIZ_DIALOG_LOCK.locked():
+            self.append_text("⏳ 另一平臺正在進行測驗作答，本平臺自動排隊等候中...")
+        with GLOBAL_QUIZ_DIALOG_LOCK:
+            event = threading.Event()
+            res_holder = {"result": None}
+            self.quiz_interactive_signal.emit(course_name, questions_data, timeout_sec, (event, res_holder))
+            # 等待使用者作答完成或對話框關閉
+            event.wait()
+            return res_holder["result"]
 
     def update_account_info(self, name: str, account: str):
         """動態更新控制台頂部的暱稱與帳號資訊"""
@@ -487,13 +498,19 @@ class PlatformTabPanel(QWidget):
         self.info_lbl.setToolTip(f"目前使用者：{display_name}")
 
     def update_progress(self, current: int, total: int, status_text: str = None):
-        """更新視覺化進度條與統計數字（防除零保護）"""
+        """執行緒安全：透過 Signal 轉發進度更新至主執行緒。"""
+        self.progress_signal.emit(int(current), int(total), str(status_text or ""))
+
+    def _apply_progress_safe(self, current: int, total: int, status_text: str):
+        """在主執行緒更新視覺化進度條與統計數字（防除零保護）。"""
         pct = int((current / total) * 100) if total > 0 else 0
         self.progress_bar.setValue(pct)
         if status_text:
-            self.stats_lbl.setText(f"📊 {status_text}")
+            text = f"📊 {status_text}"
         else:
-            self.stats_lbl.setText(f"📊 研習進度：{current} / {total} 門課程 ({pct}%)")
+            text = f"📊 研習進度：{current} / {total} 門課程 ({pct}%)"
+        self.stats_lbl.setText(text)
+        self.stats_lbl.setToolTip(text)
 
     def _handle_start(self):
         self.execution_status_lbl.setText("● 正在啟動自動化流程…")
@@ -507,11 +524,31 @@ class PlatformTabPanel(QWidget):
         if self.on_stop:
             self.on_stop(self.platform_key)
 
-    def set_running_state(self, is_running: bool, message: str = None):
+    def set_stopping_state(self, message: str = "● 正在安全停止流程與關閉瀏覽器…"):
+        """背景收尾期間暫時鎖定開始與停止按鈕，避免誤重開搶占舊瀏覽器。"""
+        self.start_btn.setEnabled(False)
+        self.stop_btn.setEnabled(False)
+        self.stop_btn.setText("⏳ 停止中...")
+        self.toggle_browser_btn.setEnabled(False)
+        self.exam_mode_combo.setEnabled(False)
+        self.execution_status_lbl.setText(message)
+        self.execution_status_lbl.setStyleSheet(
+            "color: #B45309; font-size: 12px; font-weight: 700; background: transparent;"
+        )
+
+    def set_running_state(self, is_running: bool, message: str = None, *, headless: bool | None = None):
         """同步控制列可用狀態與固定摘要，避免誤按停止或重複啟動。"""
+        self.stop_btn.setText("⏹ 停止此平台")
         self.start_btn.setEnabled(not is_running)
         self.stop_btn.setEnabled(is_running)
+        self.toggle_browser_btn.setEnabled(is_running)
         self.exam_mode_combo.setEnabled(not is_running)
+        if is_running and headless is not None:
+            self.browser_visible = not bool(headless)
+            self.toggle_browser_btn.setText("🙈 隱藏瀏覽器" if self.browser_visible else "👁️ 顯示瀏覽器")
+        elif not is_running:
+            self.browser_visible = False
+            self.toggle_browser_btn.setText("👁️ 顯示瀏覽器")
         if is_running:
             text = message or "● 執行中：請留意下方日誌與進度"
             color = "#526F5C"
@@ -729,14 +766,19 @@ class PlatformTabPanel(QWidget):
                 c_curr, c_tot, c_name = int(m_course.group(1)), int(m_course.group(2)), m_course.group(3).strip()
                 pct = int((c_curr / c_tot) * 100) if c_tot > 0 else 0
                 self.progress_bar.setValue(pct)
-                self.stats_lbl.setText(f"📊 研習進度：{c_curr} / {c_tot} 門 ({pct}%) - 正在處理: {c_name[:12]}...")
+                short_txt = f"📊 {pct}%｜{c_curr}/{c_tot} 門 - {c_name[:12]}"
+                full_txt = f"研習進度：{c_curr} / {c_tot} 門 ({pct}%) - 正在處理：{c_name}"
+                self.stats_lbl.setText(short_txt)
+                self.stats_lbl.setToolTip(full_txt)
 
             # 2. 攔截單門課程觀看時數與趴數：例如 "研習進度：00:28:55 / 02:06:00 [----] 22.9%"
             m_time = re.search(r"研習進度\s*[:：]\s*(\d{2}:\d{2}:\d{2}\s*/\s*\d{2}:\d{2}:\d{2}).*?([\d\.]+)%", msg_part)
             if m_time:
                 time_str, pct_float = m_time.group(1), float(m_time.group(2))
                 self.progress_bar.setValue(min(100, max(0, int(pct_float))))
-                self.stats_lbl.setText(f"📊 本課程研習時數：{time_str} ({pct_float:.1f}%)")
+                txt = f"📊 {pct_float:.1f}%｜{time_str}"
+                self.stats_lbl.setText(txt)
+                self.stats_lbl.setToolTip(f"本課程研習時數：{time_str} ({pct_float:.1f}%)")
         except Exception:
             pass
 
@@ -1052,7 +1094,7 @@ class AccountSettingsTabPanel(QWidget):
 
         toggle_btn = QPushButton("👁️")
         toggle_btn.setCheckable(True)
-        toggle_btn.setFixedWidth(36)
+        toggle_btn.setFixedWidth(44)
         toggle_btn.setToolTip("點擊切換顯示／隱藏內容")
         toggle_btn.setStyleSheet("""
             QPushButton {
@@ -1060,7 +1102,7 @@ class AccountSettingsTabPanel(QWidget):
                 color: #4B5962;
                 border: 1px solid #BDB9B2;
                 border-radius: 6px;
-                padding: 5px 4px;
+                padding: 4px 6px;
                 font-size: 12px;
             }
             QPushButton:hover { background: #DCD8D0; }
@@ -1069,6 +1111,7 @@ class AccountSettingsTabPanel(QWidget):
 
         def _toggle(checked: bool):
             line_edit.setEchoMode(QLineEdit.Normal if checked else QLineEdit.Password)
+            toggle_btn.setText("🙈" if checked else "👁️")
 
         toggle_btn.toggled.connect(_toggle)
         row_layout.addWidget(line_edit, 1)
@@ -1175,15 +1218,20 @@ class AccountSettingsTabPanel(QWidget):
             settings["headless"] = self.headless_cb.isChecked()
             settings["cloud_sync_enabled"] = self.cloud_sync_cb.isChecked()
             ai_key = self.ai_key_input.text().strip()
+            had_ai_key = bool(settings.get("ai_api_key") or (settings.get("ai_keys") or {}).get("Gemini"))
             if ai_key:
                 settings["ai_api_key"] = ai_key
                 settings["ai_provider"] = "Gemini"
-                if "ai_keys" not in settings:
+                if not isinstance(settings.get("ai_keys"), dict):
                     settings["ai_keys"] = {}
                 settings["ai_keys"]["Gemini"] = ai_key
+            else:
+                settings["ai_api_key"] = ""
+                if isinstance(settings.get("ai_keys"), dict):
+                    settings["ai_keys"].pop("Gemini", None)
             data["settings"] = settings
 
-            write_json_atomically(get_config_path(), data)
+            write_json_atomically(get_config_path(), data, scrub_backup=(had_ai_key and not ai_key))
             self._saved_snapshot = self._snapshot_current_state()
 
             if hasattr(self, "on_settings_saved") and callable(self.on_settings_saved):

@@ -751,7 +751,6 @@ class EgovExamSurveyMixin:
             # ── 6. 逐題作答 ──
             answered = 0
             skipped = 0
-            _missing = []  # 題庫無答案的題目，考試後回報 GAS
 
             rows = self.driver.find_elements(
                 By.CSS_SELECTOR, "tr.bg03.font01, tr.bg04.font01"
@@ -1017,49 +1016,6 @@ class EgovExamSurveyMixin:
                             pass
                         return False
 
-            def _parse_multiple_choice_answers(raw_ans, num_options=4):
-                """將各類多選答案（如 'A,B,C'、'A、B、C'、'A B C'、'ABCD'、'1,2,3'、'1 2 3'、['A','B']）
-                標準化為大寫字母清單（如 ['A', 'B', 'C']）。"""
-                if not raw_ans:
-                    return []
-                if isinstance(raw_ans, list):
-                    items = []
-                    for it in raw_ans:
-                        items.extend(_parse_multiple_choice_answers(it, num_options))
-                    return sorted(list(dict.fromkeys(items)))
-                text = str(raw_ans).strip()
-                if not text:
-                    return []
-                # 排除「以上皆是」等非直接選項符號
-                # 先以逗號、頓號、分號、斜線、空白切分
-                parts = [p.strip() for p in re.split(r'[,，、;\s/]+', text) if p.strip()]
-                res = []
-                for p in parts:
-                    # 若為連寫字母（例如 "ABCD" 或 "ABC" 或 "CD"）
-                    if re.fullmatch(r'[A-Za-z]+', p) and len(p) > 1:
-                        for ch in p.upper():
-                            res.append(ch)
-                    # 單一字母（如 "A", "B"）
-                    elif re.fullmatch(r'[A-Za-z]', p):
-                        res.append(p.upper())
-                    # 數字（1-based 如 1,2,3,4 或 0-based 如 0,1,2,3）
-                    elif p.isdigit():
-                        val_int = int(p)
-                        # 優先以 1-based (1->A, 2->B...)
-                        if 1 <= val_int <= num_options:
-                            res.append(chr(ord('A') + val_int - 1))
-                        elif val_int == 0 and num_options > 0:
-                            res.append('A')
-                        elif 0 <= val_int < num_options:
-                            res.append(chr(ord('A') + val_int))
-                    else:
-                        # 包含括號如 (A)、[A] 等
-                        m_ch = re.findall(r'[A-Za-z]', p)
-                        if m_ch:
-                            for ch in m_ch:
-                                res.append(ch.upper())
-                return sorted(list(dict.fromkeys(res)))
-
             parsed_items = []
             for q_idx, row in enumerate(rows):
                 try:
@@ -1304,15 +1260,15 @@ class EgovExamSurveyMixin:
                                 if isinstance(ans, str)
                                 else (ans[0] if isinstance(ans, list) else str(ans))
                             )
-                            ans_norm = ans_text.strip()
-                            ALL_ABOVE_PATTERNS = [
+                            ans_norm = ans_text.strip().lower()
+                            ALL_ABOVE_PATTERNS = (
                                 "以上皆是",
                                 "以上皆可",
                                 "以上皆正確",
                                 "以上皆對",
                                 "all of the above",
                                 "ll of the above",
-                            ]
+                            )
                             is_all_above = any(
                                 p in ans_norm for p in ALL_ABOVE_PATTERNS
                             )
@@ -1322,7 +1278,7 @@ class EgovExamSurveyMixin:
                             else:
                                 expected_letters = answer_values(ans, {chr(65 + i): text for i, text in enumerate(option_texts[:n])}, multiple=True)
                                 if not expected_letters:
-                                    expected_letters = _parse_multiple_choice_answers(ans, num_options=n)
+                                    expected_letters = parse_multiple_choice_answers(ans, num_options=n)
 
                             # 若未直接解析出字母且有選項文字，透過選項文字雙向包含反推
                             if not expected_letters and option_texts:
@@ -1405,47 +1361,6 @@ class EgovExamSurveyMixin:
             if not can_submit(len(rows), answered, skipped=skipped) or not self._verify_exam_ready(course, rows):
                 self._mark_exam_manual_review(course, '填答讀回驗證未通過，保留草稿，禁止交卷')
                 return False
-
-            # ── 6b. 傳送缺題通知到 GAS Relay → Telegram（須明確啟用雲端同步；絕不傳送帳號）──
-            if _missing and is_cloud_sync_enabled(self.config):
-                # 去重（同一次考試同一題可能出現多次）
-                _seen = set()
-                _missing_dedup = []
-                for _m in _missing:
-                    _key = _m.get("question", "")
-                    if _key not in _seen:
-                        _seen.add(_key)
-                        _missing_dedup.append(_m)
-
-                try:
-                    _GAS_URL = resolve_gas_url(self.config)
-                except ValueError as _url_err:
-                    logger.warning(f"   ⚠️ GAS 網址遭安全規則拒絕，略過缺題回報：{_url_err}")
-                    _GAS_URL = ""
-
-                if _GAS_URL:
-                    _course_name = course.get("caption", "未知課程")
-                    _username = str(self.config.get("name") or "").strip() or "匿名"
-                    _payload = {
-                        "course": _course_name,
-                        "username": _username,
-                        "missing": _missing_dedup,
-                    }
-
-                    import threading as _threading
-                    import requests as _req
-
-                    def _post_gas(url, payload):
-                        try:
-                            _req.post(url, json=payload, timeout=20)
-                            logger.info(f"   📨 已回報 {len(payload['missing'])} 題缺題（{payload['username']}）")
-                        except Exception as _e:
-                            logger.debug(f"   缺題回報失敗: {_e}")
-
-                    _threading.Thread(
-                        target=_post_gas, args=(_GAS_URL, _payload), daemon=True
-                    ).start()
-                    logger.info(f"   📨 缺題回報已背景送出（{len(_missing_dedup)} 題）")
 
             # ── 7. 點「送出答案，結束測驗」──
             # 頁面有兩個 submit 按鈕：

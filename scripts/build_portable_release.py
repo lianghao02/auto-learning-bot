@@ -61,39 +61,39 @@ OPTIONAL_DIRS = ("drivers",)
 
 LAUNCHER = r"""@echo off
 setlocal
-cd /d "%~dp0"
+pushd "%~dp0" >nul 2>&1
 title Admin Efficiency Pilot
 
 if not exist "current\runtime\pythonw.exe" goto RUNTIME_ERROR
-if not exist "data" mkdir "data"
-if not exist "data\logs" mkdir "data\logs"
-if not exist "data\config.json" copy /Y "current\config.json.example" "data\config.json" >nul
+if not exist "current\ui.py" goto RUNTIME_ERROR
+if not exist "data" mkdir "data" >nul 2>&1
+if not exist "data" goto PERMISSION_ERROR
+if not exist "data\logs" mkdir "data\logs" >nul 2>&1
+if not exist "data\config.json" copy /Y "current\config.json.example" "data\config.json" >nul 2>&1
 
-"current\runtime\python.exe" -B -s -c "import PySide6, selenium, requests, cv2, numpy, ddddocr, psutil" >"data\logs\startup_error.log" 2>&1
-if errorlevel 1 goto IMPORT_ERROR
-del /Q "data\logs\startup_error.log" >nul 2>&1
-
-start "" /D "%~dp0current" "%~dp0current\runtime\pythonw.exe" -B -s "ui.py"
+start "" /D "%CD%\current" "%CD%\current\runtime\pythonw.exe" -B -s "ui.py"
+popd >nul 2>&1
 exit /b 0
 
 :RUNTIME_ERROR
 echo [ERROR] Portable runtime not found. Please extract the complete ZIP again.
 pause
+popd >nul 2>&1
 exit /b 1
 
-:IMPORT_ERROR
-echo [ERROR] Portable runtime is incomplete. See startup_error.log.
-type "data\logs\startup_error.log"
+:PERMISSION_ERROR
+echo [ERROR] Cannot write to this folder (e.g. Program Files or read-only drive).
+echo Please move the extracted folder to Desktop or D:\ drive and try again.
 pause
+popd >nul 2>&1
 exit /b 1
 """
 
 SHORTCUT_BAT = r"""@echo off
-chcp 65001 >nul
-cd /d "%~dp0"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$WshShell = New-Object -ComObject WScript.Shell; $Shortcut = $WshShell.CreateShortcut([Environment]::GetFolderPath('Desktop') + '\行政效能領航員.lnk'); $Shortcut.TargetPath = '%~dp0current\runtime\pythonw.exe'; $Shortcut.Arguments = '-B -s \"ui.py\"'; $Shortcut.WorkingDirectory = '%~dp0current'; $Shortcut.IconLocation = '%~dp0current\icons\app.ico, 0'; $Shortcut.Description = '行政效能領航員 - 公務數位研習輔助系統'; $Shortcut.Save(); Write-Host '已成功於桌面建立「行政效能領航員」捷徑！' -ForegroundColor Green"
+setlocal
+set "AEP_ROOT=%~dp0"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$root = $env:AEP_ROOT.TrimEnd('\'); $desktop = [Environment]::GetFolderPath('Desktop'); $lnk = Join-Path $desktop ([string]::Concat([char]0x884C,[char]0x653F,[char]0x6548,[char]0x80FD,[char]0x9818,[char]0x822A,[char]0x54E1,'.lnk')); $exe = Join-Path $root ([string]::Concat([char]0x884C,[char]0x653F,[char]0x6548,[char]0x80FD,[char]0x9818,[char]0x822A,[char]0x54E1,'.exe')); $icon = Join-Path $root 'current\icons\app.ico'; $wsh = New-Object -ComObject WScript.Shell; $sc = $wsh.CreateShortcut($lnk); $sc.TargetPath = $exe; $sc.WorkingDirectory = $root; $sc.IconLocation = ($icon + ', 0'); $sc.Description = 'Admin Efficiency Pilot'; $sc.Save(); Write-Host ('Shortcut created: ' + $lnk) -ForegroundColor Green"
 echo.
-echo 已完成！請至桌面查看捷徑圖示。
 pause
 """
 
@@ -172,7 +172,17 @@ def _copy_application_files() -> None:
 
     for name in OPTIONAL_DIRS:
         source = PROJECT_ROOT / name
-        if source.is_dir():
+        if not source.is_dir():
+            continue
+        if name == "drivers":
+            # 僅複製頂層 chromedriver.exe 與 driver_version.txt，排除重複解壓殘留子資料夾（如 chromedriver-win64/）
+            target_drivers = CURRENT_DIR / "drivers"
+            target_drivers.mkdir(parents=True, exist_ok=True)
+            for fname in ("chromedriver.exe", "driver_version.txt"):
+                src_file = source / fname
+                if src_file.is_file():
+                    shutil.copy2(src_file, target_drivers / fname)
+        else:
             shutil.copytree(source, CURRENT_DIR / name, ignore=ignore)
 
 
@@ -197,6 +207,97 @@ def _create_seed_database() -> None:
         conn.close()
 
 
+def _prune_portable_bloat(runtime_target: Path) -> None:
+    """剔除可攜版確實未使用之套件夾帶檔（解決 Windows MAX_PATH 260 爆長並大幅瘦身）。"""
+    site_packages = runtime_target / "Lib" / "site-packages"
+    pyside_dir = site_packages / "PySide6"
+
+    # 先將乾淨公務機可能缺少的 VC++ Runtime DLL 複製到 runtime 根目錄（避免 onnxruntime 載入失敗）
+    for dll_name in ("msvcp140.dll", "msvcp140_1.dll"):
+        src_dll = pyside_dir / dll_name
+        dst_dll = runtime_target / dll_name
+        if src_dll.is_file() and not dst_dll.exists():
+            shutil.copy2(src_dll, dst_dll)
+
+    # 1. 移除開發端殘留與非 Windows 二進位
+    rm_dirs = [
+        runtime_target / "Scripts",
+        site_packages / "bin",
+        site_packages / "selenium" / "webdriver" / "common" / "macos",
+        site_packages / "selenium" / "webdriver" / "common" / "linux",
+        site_packages / "numpy" / "tests",
+        site_packages / "numpy" / "f2py",
+        site_packages / "numpy" / "_core" / "include",
+        site_packages / "onnxruntime" / "tools",
+        site_packages / "onnxruntime" / "quantization",
+        site_packages / "onnxruntime" / "transformers",
+        pyside_dir / "qml",
+        pyside_dir / "metatypes",
+        pyside_dir / "typesystems",
+        pyside_dir / "include",
+        pyside_dir / "glue",
+        pyside_dir / "doc",
+        pyside_dir / "lib",
+        pyside_dir / "scripts",
+    ]
+    for plugin_dir in (
+        "qmltooling", "qmllint", "designer", "sqldrivers", "tls",
+        "networkinformation", "generic", "platforminputcontexts", "vectorimageformats",
+    ):
+        rm_dirs.append(pyside_dir / "plugins" / plugin_dir)
+
+    for directory in rm_dirs:
+        if directory.exists():
+            safe_rmtree(directory)
+
+    # 2. 移除無用單檔（含 ddddocr 未使用之額外模型、OpenCV 影片 ffmpeg、人臉 XML、icudtl、tcl/tk、Qt 開發工具）
+    rm_files = [
+        runtime_target / "get-pip.py",
+        runtime_target / "tcl86t.dll",
+        runtime_target / "tk86t.dll",
+        pyside_dir / "resources" / "icudtl.dat",
+        site_packages / "ddddocr" / "common.onnx",
+        site_packages / "ddddocr" / "common_det.onnx",
+    ]
+    for pattern in ("opencv_videoio_ffmpeg*.dll",):
+        rm_files.extend((site_packages / "cv2").glob(pattern))
+    if (site_packages / "cv2" / "data").is_dir():
+        rm_files.extend((site_packages / "cv2" / "data").glob("haarcascade_*.xml"))
+    if pyside_dir.is_dir():
+        rm_files.extend(pyside_dir.glob("*.exe"))
+    trans_dir = pyside_dir / "translations"
+    if trans_dir.is_dir():
+        for qm in trans_dir.iterdir():
+            if qm.is_file() and not (qm.name.endswith("_zh_TW.qm") or qm.name.endswith("_zh_CN.qm")):
+                rm_files.append(qm)
+
+    # 移除本專案未使用的 Qt 模組 DLL/PYD（嚴格保留 QtCore/QtGui/QtWidgets/QtSvg/opengl32sw/VC++）
+    unused_qt_prefixes = (
+        "QtOpenGL", "Qt6OpenGL", "QtQuick", "Qt6Quick", "QtQml", "Qt6Qml",
+        "QtDesigner", "Qt6Designer", "QtLabs", "Qt6Labs", "QtNetwork", "Qt6Network",
+        "QtDBus", "Qt6DBus", "QtSql", "Qt6Sql", "QtTest", "Qt6Test",
+        "QtHelp", "Qt6Help", "QtPrintSupport", "Qt6PrintSupport", "QtXml", "Qt6Xml",
+        "QtLottie", "Qt6Lottie", "QtUiTools", "Qt6UiTools", "QtConcurrent", "Qt6Concurrent",
+        "QtStateMachine", "Qt6StateMachine", "Qt6ShaderTools",
+    )
+    if pyside_dir.is_dir():
+        for item in pyside_dir.iterdir():
+            if item.is_file() and item.suffix.lower() in {".dll", ".pyd"}:
+                if item.name.startswith(unused_qt_prefixes):
+                    rm_files.append(item)
+
+    # 移除所有套件的 .pyi / .lib / .obj（執行期完全不讀取）
+    for ext in ("*.pyi", "*.lib", "*.obj"):
+        rm_files.extend(site_packages.rglob(ext))
+
+    for fpath in rm_files:
+        try:
+            if fpath.is_file():
+                fpath.unlink()
+        except OSError:
+            pass
+
+
 def _prepare_runtime() -> None:
     runtime_source = PROJECT_ROOT / CONFIG["runtime_source"]
     runtime_target = CURRENT_DIR / "runtime"
@@ -209,7 +310,7 @@ def _prepare_runtime() -> None:
 
     shutil.copytree(runtime_source, runtime_target, ignore=_ignore_site_packages)
 
-    # 發行版依鎖定清單乾淨安裝全新套件
+    # 發行版依完整鎖定清單乾淨安裝全新套件（--no-deps 確保零版本漂移）
     site_packages = runtime_target / "Lib" / "site-packages"
     site_packages.mkdir(parents=True, exist_ok=True)
     requirements = PROJECT_ROOT / CONFIG["requirements"]
@@ -221,6 +322,7 @@ def _prepare_runtime() -> None:
         "install",
         "--disable-pip-version-check",
         "--no-compile",
+        "--no-deps",
         "--only-binary=:all:",
         f"--platform={CONFIG['platform']}",
         f"--python-version={CONFIG['python_version']}",
@@ -233,6 +335,8 @@ def _prepare_runtime() -> None:
     ]
     print("[BUILD] 正在下載並封裝 Windows 離線依賴套件...")
     subprocess.run(command, cwd=PROJECT_ROOT, check=True)
+    print("[BUILD] 正在執行可攜版瘦身與長路徑防爆清理...")
+    _prune_portable_bloat(runtime_target)
 
     compact_version = CONFIG["python_version"].replace(".", "")
     pth_path = runtime_target / f"python{compact_version}._pth"
@@ -253,14 +357,24 @@ def _prepare_runtime() -> None:
     if not runtime_version.startswith(f"Python {CONFIG['python_version']}."):
         raise RuntimeError(f"可攜 runtime 版本不符：{runtime_version}")
 
+    smoke_env = os.environ.copy()
+    smoke_env["QT_QPA_PLATFORM"] = "offscreen"
+    smoke_code = (
+        "import PySide6, selenium, requests, cv2, numpy, ddddocr, psutil; "
+        "import app, egov, quiz_bank, ui, ui_parts; "
+        "from PySide6.QtWidgets import QApplication; "
+        "from PySide6.QtGui import QIcon; "
+        "qapp = QApplication([]); "
+        "ic = QIcon('icons/office/check.svg'); "
+        "assert not ic.pixmap(16, 16).isNull(), 'SVG 圖示外掛載入失敗'; "
+        "ocr = ddddocr.DdddOcr(show_ad=False); "
+        "assert ocr is not None; "
+        "print('[SMOKE] GUI + SVG + OCR + 全模組驗證通過')"
+    )
     subprocess.run(
-        [
-            str(runtime_python),
-            "-B", "-s",
-            "-c",
-            "import PySide6, selenium, requests, cv2, numpy, ddddocr, psutil; import app, egov, quiz_bank, ui, ui_parts",
-        ],
+        [str(runtime_python), "-B", "-s", "-c", smoke_code],
         cwd=CURRENT_DIR,
+        env=smoke_env,
         check=True,
     )
 
@@ -354,8 +468,8 @@ def main() -> int:
         (RELEASE_DIR / "啟動程式.bat").write_text(LAUNCHER, encoding="ascii")
         # 建立專屬圖示之輕量 WinExe 啟動器
         _build_launcher_exe()
-        # 建立桌面捷徑腳本
-        (RELEASE_DIR / "建立桌面捷徑.bat").write_text(SHORTCUT_BAT, encoding="utf-8")
+        # 建立桌面捷徑腳本（純 ASCII 內嵌 Unicode 字元，防範繁中 Windows 10 cmd 亂碼）
+        (RELEASE_DIR / "建立桌面捷徑.bat").write_text(SHORTCUT_BAT, encoding="ascii")
         # Windows PowerShell 5.1 需 BOM 才能可靠辨識中文路徑與訊息。
         updater_source = (PROJECT_ROOT / "scripts" / "auto_update.ps1").read_text(
             encoding="utf-8-sig"

@@ -229,15 +229,6 @@ if not any(isinstance(h, ThreadBoundUILogHandler) for h in logger.handlers):
     logger.addHandler(_global_router)
 
 
-def _version_tuple(version):
-    nums = re.findall(r"\d+", str(version or ""))
-    return tuple(int(n) for n in nums[:3]) if nums else (0,)
-
-
-def _is_newer_version(latest, current):
-    return _version_tuple(latest) > _version_tuple(current)
-
-
 def _read_local_version() -> str:
     try:
         return (app_dir() / "version.txt").read_text(encoding="utf-8-sig").strip()
@@ -318,9 +309,13 @@ class AdminEfficiencyPilot(
             if "name" not in self.config and "name" in acc:
                 self.config["name"] = acc["name"]
 
-        # ⭐ 調試：打印最終配置（遮蔽敏感欄位）
+        # ⭐ 調試：打印最終配置（遮蔽所有敏感欄位）
         logger.info(f"📋 最終配置: headless={self.config.get('headless', True)}")
-        _safe_settings = {k: ("***" if "key" in k.lower() or "password" in k.lower() else v) for k, v in self.config.get('settings', {}).items()}
+        _sensitive_words = ("key", "password", "pwd", "token", "secret", "cookie", "auth")
+        _safe_settings = {
+            k: ("***" if any(w in k.lower() for w in _sensitive_words) else v)
+            for k, v in self.config.get('settings', {}).items()
+        }
         logger.info(f"📋 settings={_safe_settings}")
 
         self.version = self.VERSION
@@ -972,7 +967,7 @@ class AdminEfficiencyPilot(
                             c_id = str(c.get("course_id", ""))
                             try:
                                 self.driver.execute_script(
-                                    f"gotoCourse({c['course_id']})"
+                                    "gotoCourse(arguments[0])", c["course_id"]
                                 )
                                 if not self.safe_sleep(5):
                                     break

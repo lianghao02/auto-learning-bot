@@ -34,7 +34,7 @@ _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 _STAMPED = re.compile(r"^(\d{2}:\d{2}:\d{2}) \[(\w+)\] ?(.*)$", re.S)
 _SEPARATOR = re.compile(r"^[-=─━┌┐└┘├┤│\s]{6,}$")
 _HEADER = re.compile(r"^={2,}\s*(.+?)\s*={2,}$")
-_TAG = re.compile(r"^\[(題庫|測驗|成績\d*|模組|掃描|config|Alert|驗證碼|AI批次|AI|登入失敗|錯誤|警告|DOM)\]\s*")
+_TAG = re.compile(r"^(?:[⚠️❌✅⏳⏩ℹ️📝🚀🔄]\s*)?\[(題庫|測驗|成績\d*|模組|掃描|config|Alert|驗證碼|AI批次|AI|登入失敗|錯誤|警告|DOM)\]\s*")
 _PROGRESS = re.compile(r"研習進度\s*[:：]\s*(\d{1,2}:\d{2}:\d{2})\s*/\s*(\d{1,2}:\d{2}:\d{2}).*?([\d.]+)\s*%")
 _UNIT = re.compile(r"進入單元\s*[:：]\s*(.*?)(?:\.\.\.)?$")
 _COURSE_START = (
@@ -58,9 +58,19 @@ _KEYWORDS = (
     ("bank", ("題庫", "GAS")),
     ("login", ("登入", "Login", "session", "Session", "SSO", "驗證碼", "Cookie")),
     ("study", ("研習", "單元", "時數", "目標:", "SCORM", "教材", "上課", "教室", "章節", "點擊失敗")),
-    ("course", ("課程", "待上", "API 回傳")),
+    ("course", ("課程", "待上", "API 回傳", "已下架", "非開課期間")),
 )
 _SUCCESS_MARKS = ("✅", "🎉", "🏆", "成功", "通過", "已完成", "完成！")
+_NEGATION_MARKS = ("未通過", "不通過", "未完成", "尚未完成", "不宣告", "未達門檻")
+_MILESTONE_KEYWORDS = (
+    "已下架",
+    "非開課期間",
+    "本輪自動略過",
+    "本次略過",
+    "秒後重試",
+    "測驗已送出",
+    "找不到 SCORM",
+)
 
 
 @dataclass
@@ -74,7 +84,11 @@ class LogEntry:
 
     @property
     def is_success(self) -> bool:
-        return self.level == "INFO" and any(m in self.text for m in _SUCCESS_MARKS)
+        if self.level != "INFO":
+            return False
+        if any(neg in self.text for neg in _NEGATION_MARKS):
+            return False
+        return any(m in self.text for m in _SUCCESS_MARKS)
 
     @property
     def plain(self) -> str:
@@ -113,9 +127,13 @@ def _category_for(text, default="system"):
 
 
 def _guess_level(text):
-    if "❌" in text or "錯誤" in text:
+    if "❌" in text:
         return "ERROR"
-    if "⚠️" in text or "警告" in text or "失敗" in text:
+    if "⚠️" in text or "警告" in text:
+        return "WARNING"
+    if "錯誤" in text:
+        return "ERROR"
+    if "失敗" in text:
         return "WARNING"
     return "INFO"
 
@@ -126,13 +144,15 @@ def matches_filter(entry, key):
     if key == "key":
         if entry.kind == "detail":
             return False
-        return entry.kind in ("header", "card") or entry.level in ("WARNING", "ERROR", "CRITICAL") or (
+        return entry.kind in ("header", "card", "milestone") or entry.level in ("WARNING", "ERROR", "CRITICAL") or (
             entry.kind == "event" and entry.is_success
         )
     if entry.kind == "detail" and key != "quiz":
         return False
     if key == "study":
-        return entry.category == "study" or entry.kind == "header"
+        return entry.category == "study" or entry.kind == "header" or (
+            entry.category == "course" and entry.kind == "milestone"
+        )
     if key == "quiz":
         return entry.category in ("quiz", "survey", "bank") or entry.kind == "card"
     if key == "system":
@@ -149,13 +169,19 @@ class LogFeed:
         self.entries = deque(maxlen=max_entries)
         self.live = LiveProgress()
         self._milestone = -1
-        self.issue_count = 0
+
+    @property
+    def issue_count(self) -> int:
+        return sum(
+            1
+            for e in self.entries
+            if e.kind != "detail" and e.level in ("WARNING", "ERROR", "CRITICAL")
+        )
 
     def clear(self):
         self.entries.clear()
         self.live = LiveProgress()
         self._milestone = -1
-        self.issue_count = 0
 
     def add_text(self, raw):
         """解析一筆原始日誌（可能含多行，例如 e等 的方框儀表板），回傳 FeedUpdate 清單。"""
@@ -181,12 +207,14 @@ class LogFeed:
             level = "WARNING"
 
         entry = self._classify(stamp, level, msg)
-        if entry is not None and entry.level == "INFO":
-            # e等 部分異常以 logger.info 輸出，依訊息內的符號補正等級
+        if entry is not None and entry.level in ("INFO", "WARNING"):
+            # e等 部分異常以 logger.info / warning 輸出，依訊息內的符號補正等級
             if "❌" in entry.text:
                 entry.level = "ERROR"
-            elif "⚠️" in entry.text:
+            elif entry.level == "INFO" and "⚠️" in entry.text:
                 entry.level = "WARNING"
+        if entry is not None and entry.kind == "event" and any(k in entry.text for k in _MILESTONE_KEYWORDS):
+            entry.kind = "milestone"
         live_changed = False
 
         progress = _PROGRESS.search(msg)
@@ -220,8 +248,6 @@ class LogFeed:
                 last.repeat += 1
                 last.time = entry.time
                 return FeedUpdate(last, msg, live_changed, merged=True)
-            if entry.kind != "detail" and entry.level in ("WARNING", "ERROR", "CRITICAL"):
-                self.issue_count += 1
             self.entries.append(entry)
         return FeedUpdate(entry, msg, live_changed)
 

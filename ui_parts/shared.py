@@ -126,16 +126,52 @@ def is_newer_version(latest, current):
     return version_tuple(latest) > version_tuple(current)
 
 
+DEFAULT_RELEASES_URL = "https://github.com/lianghao02/auto-learning-bot/releases/latest"
+_ALLOWED_RELEASE_HOSTS = {
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+    "github-releases.githubusercontent.com",
+}
+
+
+def is_allowed_release_url(url: str) -> bool:
+    """僅允許 HTTPS 且屬於 GitHub 官方網域的發行／下載網址。"""
+    from urllib.parse import urlsplit
+    try:
+        parsed = urlsplit(str(url or "").strip())
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower()
+    return parsed.scheme == "https" and host in _ALLOWED_RELEASE_HOSTS and not parsed.username and not parsed.password
+
+
+def friendly_error_message(exc_or_msg) -> str:
+    """將常見英文網路／權限例外轉為白話台灣繁體中文，降低公務員排障門檻。"""
+    raw = str(exc_or_msg or "").strip()
+    low = raw.lower()
+    if any(k in low for k in ("ssl", "certificate", "cert")):
+        return "網路安全憑證驗證失敗（常見於機關網路代理或憑證限制），請稍後再試或改至網頁手動下載。"
+    if any(k in low for k in ("timed out", "timeout")):
+        return "連線逾時，伺服器目前回應較慢或被防火牆延遲，請稍後再試。"
+    if any(k in low for k in ("connectionerror", "failed to establish", "name or service", "getaddrinfo", "proxy")):
+        return "無法連線至遠端伺服器，請確認網路連線或機關防火牆設定。"
+    if "403" in low and ("rate limit" in low or "forbidden" in low or "http 403" in low):
+        return "伺服器暫時限制連線次數（HTTP 403），請稍候幾分鐘再試或改至網頁手動下載。"
+    if "permission" in low or "access is denied" in low:
+        return "資料夾權限不足或檔案正被防毒軟體鎖定，請確認軟體位於桌面或 D 槽等可寫入位置。"
+    return raw or "發生未預期錯誤"
+
+
 def parse_release_update(data: dict, current_version: str):
     """解析 GitHub latest release，精確選取同版本 Portable ZIP。"""
     latest = str(data.get("tag_name") or "").strip()
-    if not latest.upper().startswith("V") or not is_newer_version(latest, current_version):
+    if not re.fullmatch(r"V\d+\.\d+\.\d+", latest, re.IGNORECASE) or not is_newer_version(latest, current_version):
         return None
+    latest = "V" + latest[1:]
     changelog = str(data.get("body") or "").strip()
-    release_url = str(
-        data.get("html_url")
-        or "https://github.com/lianghao02/auto-learning-bot/releases/latest"
-    )
+    raw_release_url = str(data.get("html_url") or DEFAULT_RELEASES_URL).strip()
+    release_url = raw_release_url if is_allowed_release_url(raw_release_url) else DEFAULT_RELEASES_URL
     expected_name = f"AdminEfficiencyPilot_{latest.upper()}_Portable.zip".casefold()
     asset = next(
         (
@@ -155,10 +191,13 @@ def parse_release_update(data: dict, current_version: str):
         or any(char not in "0123456789abcdefABCDEF" for char in digest_value)
     ):
         return latest, changelog, release_url, int(asset.get("size", 0) or 0), ""
+    raw_download_url = str(asset.get("browser_download_url") or "").strip()
+    if not is_allowed_release_url(raw_download_url):
+        return latest, changelog, release_url, int(asset.get("size", 0) or 0), ""
     return (
         latest,
         changelog,
-        str(asset.get("browser_download_url") or release_url),
+        raw_download_url,
         int(asset.get("size", 0) or 0),
         digest,
     )

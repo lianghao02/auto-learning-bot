@@ -74,7 +74,7 @@ Write-Host '=================================================================' -
 # ----------------------------------------------------------------------
 $isEnvironmentReady = $false
 if (Test-Path -LiteralPath $embedPython) {
-    $testRun = & "$embedPython" -B -s -c "import sys, sqlite3, PySide6, selenium, requests, colorama, psutil; assert sys.version_info[:2] == (3,13); print('READY')" 2>$null
+    $testRun = & "$embedPython" -B -s -c "import sys, sqlite3, PySide6, selenium, requests, colorama, psutil, cv2, numpy, ddddocr; assert sys.version_info[:2] == (3,13); print('READY')" 2>$null
     if ($testRun -match 'READY') {
         $isEnvironmentReady = $true
     }
@@ -219,7 +219,13 @@ if (-not (Test-Path -LiteralPath $mainFile)) {
 
 $pythonwExe = Join-Path $embedDir 'pythonw.exe'
 if (Test-Path -LiteralPath $pythonwExe) {
-    Start-Process -FilePath $pythonwExe -ArgumentList @('-B', '-s', $entryPoint) -WorkingDirectory $projectDir
+    $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $startInfo.FileName = $pythonwExe
+    $startInfo.Arguments = '-B -s "' + $entryPoint.Replace('"', '\"') + '"'
+    $startInfo.WorkingDirectory = $projectDir
+    $startInfo.UseShellExecute = $true
+    $startInfo.WindowStyle = [System.Diagnostics.ProcessWindowStyle]::Hidden
+    [void][System.Diagnostics.Process]::Start($startInfo)
 } else {
     & $embedPython -B -s $mainFile
 }

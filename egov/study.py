@@ -871,7 +871,7 @@ class EgovStudyMixin:
                 return "STOP"
 
             orig_handles = list(self.driver.window_handles)
-            self.driver.execute_script(f"gotoCourse({course['course_id']})")
+            self.driver.execute_script("gotoCourse(arguments[0])", course["course_id"])
             self._auto_hide_popups_if_needed(settle=True)
             if not self.safe_sleep(4):
                 return "STOP"
@@ -1205,27 +1205,28 @@ class EgovStudyMixin:
                     # 💡 若當前停留在 Hahow /home 首頁，自動點擊當前課程或進入「我的學習」
                     if "hahow.in" in current_url and "/home" in current_url:
                         c_caption = str(course.get("caption", ""))[:8]
-                        self.driver.execute_script(f"""
+                        self.driver.execute_script("""
+                            var targetCaption = arguments[0] || '';
                             var links = document.querySelectorAll('a, button, [role="button"], .card, [class*="item"]');
                             var found = false;
-                            for (var i = 0; i < links.length; i++) {{
+                            for (var i = 0; i < links.length; i++) {
                                 var t = (links[i].innerText || links[i].textContent || '').trim();
-                                if ('{c_caption}' && t.indexOf('{c_caption}') !== -1) {{
+                                if (targetCaption && t.indexOf(targetCaption) !== -1) {
                                     links[i].click();
                                     found = true;
                                     break;
-                                }}
-                            }}
-                            if (!found) {{
-                                for (var j = 0; j < links.length; j++) {{
+                                }
+                            }
+                            if (!found) {
+                                for (var j = 0; j < links.length; j++) {
                                     var txt = (links[j].innerText || links[j].textContent || '').trim();
-                                    if (txt.indexOf('我的學習') !== -1) {{
+                                    if (txt.indexOf('我的學習') !== -1) {
                                         links[j].click();
                                         break;
-                                    }}
-                                }}
-                            }}
-                        """)
+                                    }
+                                }
+                            }
+                        """, c_caption)
 
                     # 尋找真實課程章節單元連結（含 Hahow / MOOCs 現代播放器）
                     moocs_links = self.driver.find_elements(

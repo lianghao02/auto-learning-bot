@@ -235,15 +235,16 @@ class EgovQuestionStoreMixin:
             return False
 
 
-    # ── GAS 題庫同步 URL（送出缺題 + 下載更新共用同一個 endpoint）──
-    _GAS_DB_URL = "https://script.google.com/macros/s/AKfycbzYUNM--zLlS8El6YR6lIiKerBIz1M6rL2gM8nTGicmEjfh_1TNiBo12YcVsb37J7Cl/exec"
-    _GAS_PATCH_URL = "https://raw.githubusercontent.com/waynelord0628-beep/auto-learning-bot/main/patches/questions_patch.json"
+    # ── 雲端題庫補丁 URL（指向本專案自有 Repository）──
+    _GAS_PATCH_URL = "https://raw.githubusercontent.com/lianghao02/auto-learning-bot/main/patches/questions_patch.json"
 
     def _update_db_from_gas(self):
-        """啟動時靜默背景同步：從 GitHub Raw 直接下載 questions_patch.json 並 upsert 進本地 questions.db。
+        """啟動時靜默背景同步：僅於使用者明確啟用雲端同步時下載 questions_patch.json 並 upsert 進本地 questions.db。
 
         格式：[{"question":"...","answer":"...","options":["A","B","C","D"],...}, ...]
         """
+        if not is_cloud_sync_enabled(getattr(self, "config", None)):
+            return
         try:
             logger.info("📥 正在從雲端同步最新題庫（背景）...")
             resp = requests.get(
